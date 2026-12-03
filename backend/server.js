@@ -121,6 +121,7 @@ const server = http.createServer(async (req, res) => {
       const user = requireRole(req, res, ['patient']); if (!user) return;
       const body = await readBody(req);
       const originalMessage = String(body.originalMessage || '').trim();
+      const outputLanguage = body.language === 'hi' ? 'Hindi' : 'English';
       if (!originalMessage || originalMessage.length > 1200) return send(res, 400, { error: 'Write a message of up to 1,200 characters first.' });
       if (!process.env.OPENROUTER_API_KEY) return send(res, 503, { error: 'OpenRouter is not configured yet. You can still write the summary yourself.' });
       try {
@@ -130,7 +131,7 @@ const server = http.createServer(async (req, res) => {
           body: JSON.stringify({
             model: process.env.OPENROUTER_MODEL || 'openai/gpt-6.2-sol',
             messages: [
-              { role: 'system', content: 'Create a short, plain-language summary of only the facts stated by the patient. Do not diagnose, infer causes or urgency, recommend treatment, or add information. Preserve uncertainty. Return only the summary, at most 90 words.' },
+              { role: 'system', content: `Create a short, plain-language summary of only the facts stated by the patient. Write the summary in ${outputLanguage}. Do not diagnose, infer causes or urgency, recommend treatment, or add information. Preserve uncertainty. Return only the summary, at most 90 words.` },
               { role: 'user', content: originalMessage }
             ],
             max_tokens: 180,
@@ -193,7 +194,7 @@ const server = http.createServer(async (req, res) => {
       const user = requireRole(req, res, ['patient']); if (!user) return;
       const previous = data.appointments.find(a => a.id === revisitMatch[1] && a.patientId === user.id);
       if (!previous) return send(res, 404, { error: 'Previous visit not found.' });
-      if (!previous.scheduledAt || new Date(previous.scheduledAt).getTime() > Date.now() || !['confirmed', 'rescheduled', 'completed'].includes(previous.status)) return send(res, 400, { error: 'You can request a revisit after your appointment time has passed.' });
+      if (!previous.scheduledAt || !['confirmed', 'rescheduled'].includes(previous.status) || previous.visitStatus !== 'completed') return send(res, 400, { error: 'You can request a revisit after your doctor marks the visit completed.' });
       const existingRevisit = data.appointments.find(a => a.followUpOf === previous.id && ['requested', 'confirmed', 'rescheduled'].includes(a.status));
       if (existingRevisit) return send(res, 409, { error: 'A revisit request is already active for this visit.' });
       const body = await readBody(req);
@@ -210,6 +211,21 @@ const server = http.createServer(async (req, res) => {
       save();
       return send(res, 201, { appointment });
     }
+    const visitStatusMatch = url.pathname.match(/^\/api\/appointments\/([^/]+)\/visit-status$/);
+    if (req.method === 'POST' && visitStatusMatch) {
+      const user = requireRole(req, res, ['doctor']); if (!user) return;
+      const appointment = data.appointments.find(a => a.id === visitStatusMatch[1] && a.doctorId === user.id);
+      if (!appointment) return send(res, 404, { error: 'Appointment not found.' });
+      if (!appointment.scheduledAt || !['confirmed', 'rescheduled'].includes(appointment.status)) return send(res, 400, { error: 'Only a booked appointment can have a visit status.' });
+      const body = await readBody(req);
+      const visitStatus = String(body.visitStatus || '');
+      if (visitStatus !== 'completed') return send(res, 400, { error: 'The visit can only be marked completed.' });
+      const changed = appointment.visitStatus !== visitStatus;
+      appointment.visitStatus = visitStatus;
+      if (changed) addNotice(appointment.patientId, `${user.name} marked your visit completed.`, appointment.id);
+      save();
+      return send(res, 200, { appointment, changed });
+    }
     const bookingMatch = url.pathname.match(/^\/api\/appointments\/([^/]+)\/book$/);
     if (req.method === 'POST' && bookingMatch) {
       const user = requireRole(req, res, ['receptionist']); if (!user) return;
@@ -217,7 +233,7 @@ const server = http.createServer(async (req, res) => {
       if (!appointment) return send(res, 404, { error: 'Appointment not found.' });
       if (!body.scheduledAt) return send(res, 400, { error: 'Choose an appointment time.' });
       const slotError = validateScheduleSlot(body.scheduledAt, appointment.id); if (slotError) return send(res, 409, { error: slotError });
-      appointment.scheduledAt = new Date(body.scheduledAt).toISOString(); appointment.status = 'confirmed';
+      appointment.scheduledAt = new Date(body.scheduledAt).toISOString(); appointment.status = 'confirmed'; appointment.visitStatus ||= 'waiting';
       addNotice(appointment.patientId, `Your appointment is booked for ${new Date(appointment.scheduledAt).toLocaleString()}.`, appointment.id);
       addNotice(appointment.doctorId, `New appointment: ${appointment.patientName} at ${new Date(appointment.scheduledAt).toLocaleString()}.`, appointment.id); save();
       return send(res, 200, { appointment });
@@ -229,7 +245,7 @@ const server = http.createServer(async (req, res) => {
       if (!appointment) return send(res, 404, { error: 'Appointment not found.' });
       if (!body.scheduledAt) return send(res, 400, { error: 'Choose a new appointment time.' });
       const slotError = validateScheduleSlot(body.scheduledAt, appointment.id); if (slotError) return send(res, 409, { error: slotError });
-      appointment.scheduledAt = new Date(body.scheduledAt).toISOString(); appointment.status = 'rescheduled';
+      appointment.scheduledAt = new Date(body.scheduledAt).toISOString(); appointment.status = 'rescheduled'; appointment.visitStatus = 'waiting';
       addNotice(appointment.patientId, `Your appointment time has changed. New time: ${new Date(appointment.scheduledAt).toLocaleString()}. Please contact reception if this does not work for you.`, appointment.id);
       addNotice(appointment.doctorId, `Updated appointment: ${appointment.patientName} at ${new Date(appointment.scheduledAt).toLocaleString()}.`, appointment.id); save();
       return send(res, 200, { appointment });
