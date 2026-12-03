@@ -1,0 +1,273 @@
+const http = require('node:http');
+const fs = require('node:fs');
+const path = require('node:path');
+const crypto = require('node:crypto');
+
+const ROOT = path.join(__dirname, '..');
+const DATA_FILE = path.join(ROOT, 'Database', 'data.json');
+const FRONTEND = path.join(ROOT, 'frontend');
+function loadLocalEnvironment() {
+  const envFile = path.join(ROOT, '.env');
+  if (!fs.existsSync(envFile)) return;
+  for (const line of fs.readFileSync(envFile, 'utf8').split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || trimmed.startsWith('#')) continue;
+    const split = trimmed.indexOf('='); if (split < 1) continue;
+    const key = trimmed.slice(0, split).trim();
+    let value = trimmed.slice(split + 1).trim();
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) value = value.slice(1, -1);
+    if (key && process.env[key] === undefined) process.env[key] = value;
+  }
+}
+loadLocalEnvironment();
+const PORT = Number(process.env.PORT || 4000);
+
+const demoUsers = [
+  { id: 'p1', name: 'Aarav Sharma', role: 'patient', email: 'patient@care.test', password: 'Patient123!' },
+  { id: 'r1', name: 'Riya Kapoor', role: 'receptionist', email: 'reception@care.test', password: 'Reception123!' },
+  { id: 'd1', name: 'Dr. Meera Iyer', role: 'doctor', email: 'doctor@care.test', password: 'Doctor123!' }
+].map(({ password, ...user }) => ({
+  ...user,
+  salt: crypto.randomBytes(16).toString('hex'),
+  passwordHash: crypto.scryptSync(password, user.id, 64).toString('hex')
+}));
+
+function loadData() {
+  fs.mkdirSync(path.dirname(DATA_FILE), { recursive: true });
+  if (!fs.existsSync(DATA_FILE)) {
+    const initial = {
+      users: demoUsers,
+      appointments: [],
+      notifications: { p1: [], r1: [], d1: [] },
+      sessions: {}
+    };
+    fs.writeFileSync(DATA_FILE, JSON.stringify(initial, null, 2));
+    return initial;
+  }
+  return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+}
+let data = loadData();
+data.sessions ||= {};
+function save() { fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2)); }
+for (const [key, session] of Object.entries(data.sessions)) {
+  if (session.expiresAt <= Date.now() || !data.users.some(user => user.id === session.userId)) delete data.sessions[key];
+}
+function safeUser(user) { const { passwordHash, salt, ...safe } = user; return safe; }
+function send(res, status, body) {
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(JSON.stringify(body));
+}
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let raw = '';
+    req.on('data', chunk => { raw += chunk; if (raw.length > 100_000) reject(new Error('Request too large')); });
+    req.on('end', () => { try { resolve(raw ? JSON.parse(raw) : {}); } catch { reject(new Error('Invalid JSON')); } });
+    req.on('error', reject);
+  });
+}
+function sessionKey(token) { return crypto.createHash('sha256').update(token).digest('hex'); }
+function authenticated(req) {
+  const token = (req.headers.cookie || '').split(';').map(v => v.trim()).find(v => v.startsWith('hospital_session='))?.slice('hospital_session='.length);
+  if (!token) return null;
+  const key = sessionKey(token);
+  const session = data.sessions[key];
+  if (!session) return null;
+  if (session.expiresAt <= Date.now()) { delete data.sessions[key]; save(); return null; }
+  const user = data.users.find(item => item.id === session.userId);
+  return user ? safeUser(user) : null;
+}
+
+function requireRole(req, res, roles) {
+  const user = authenticated(req);
+  if (!user) { send(res, 401, { error: 'Please sign in again.' }); return null; }
+  if (!roles.includes(user.role)) { send(res, 403, { error: 'This account does not have access to that action.' }); return null; }
+  return user;
+}
+function addNotice(userId, message, appointmentId) {
+  data.notifications[userId] ||= [];
+  data.notifications[userId].unshift({ id: crypto.randomUUID(), message, appointmentId, createdAt: new Date().toISOString(), read: false });
+}
+
+function validatePatientPreferredTime(value) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return 'Choose a valid preferred date and time.';
+  const minutes = date.getHours() * 60 + date.getMinutes();
+  if (minutes < 9 * 60 || minutes > 16 * 60 + 30 || date.getMinutes() % 30 !== 0 || date.getSeconds() !== 0) return 'Choose a clinic time between 9:00 AM and 4:30 PM in 30-minute increments.';
+  return null;
+}
+function validateScheduleSlot(value, appointmentId) {
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return 'Choose a valid appointment time.';
+  if (date.getTime() <= Date.now()) return 'Choose a future appointment time.';
+  const minutes = date.getHours() * 60 + date.getMinutes();
+  if (minutes < 9 * 60 || minutes > 16 * 60 + 30 || date.getMinutes() % 30 !== 0 || date.getSeconds() !== 0) return 'Choose an open 30-minute slot between 9:00 AM and 4:30 PM.';
+  const conflict = data.appointments.find(a => a.id !== appointmentId && a.doctorId === 'd1' && a.scheduledAt && Math.abs(new Date(a.scheduledAt).getTime() - date.getTime()) < 30 * 60 * 1000);
+  if (conflict) return 'That slot is already booked. Choose an open time from the doctor timetable.';
+  return null;
+}
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+  try {
+    if (req.method === 'POST' && url.pathname === '/api/login') {
+      const body = await readBody(req);
+      const user = data.users.find(u => u.email.toLowerCase() === String(body.email || '').trim().toLowerCase() && u.role === body.role);
+      const attempt = user && crypto.scryptSync(String(body.password || ''), user.id, 64);
+      if (!user || !attempt || !crypto.timingSafeEqual(attempt, Buffer.from(user.passwordHash, 'hex'))) return send(res, 401, { error: 'Those sign-in details do not match this role.' });
+      const token = crypto.randomBytes(32).toString('hex'); data.sessions[sessionKey(token)] = { userId: user.id, expiresAt: Date.now() + 8 * 60 * 60 * 1000 }; save();
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': `hospital_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800` });
+      return res.end(JSON.stringify({ user: safeUser(user) }));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/summarize') {
+      const user = requireRole(req, res, ['patient']); if (!user) return;
+      const body = await readBody(req);
+      const originalMessage = String(body.originalMessage || '').trim();
+      if (!originalMessage || originalMessage.length > 1200) return send(res, 400, { error: 'Write a message of up to 1,200 characters first.' });
+      if (!process.env.OPENROUTER_API_KEY) return send(res, 503, { error: 'OpenRouter is not configured yet. You can still write the summary yourself.' });
+      try {
+        const aiResponse = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Authorization': `Bearer ${process.env.OPENROUTER_API_KEY}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: process.env.OPENROUTER_MODEL || 'openai/gpt-6.2-sol',
+            messages: [
+              { role: 'system', content: 'Create a short, plain-language summary of only the facts stated by the patient. Do not diagnose, infer causes or urgency, recommend treatment, or add information. Preserve uncertainty. Return only the summary, at most 90 words.' },
+              { role: 'user', content: originalMessage }
+            ],
+            max_tokens: 180,
+            stream: false
+          }),
+          signal: AbortSignal.timeout(25000)
+        });
+        const payload = await aiResponse.json();
+        if (!aiResponse.ok) {
+          const error = aiResponse.status === 401 || aiResponse.status === 403 ? 'OpenRouter rejected this key. Check OPENROUTER_API_KEY.' : aiResponse.status === 402 ? 'OpenRouter needs credits or billing before it can generate a summary.' : aiResponse.status === 404 ? 'OpenRouter could not find this model. Check OPENROUTER_MODEL.' : aiResponse.status === 429 ? 'OpenRouter rate or credit limit reached. Check your OpenRouter account.' : 'OpenRouter could not create a draft. Check the model and account settings.';
+          return send(res, 502, { error });
+        }
+        const content = payload.choices?.[0]?.message?.content;
+        const summary = (Array.isArray(content) ? content.map(item => item.text || '').join('\n') : String(content || '')).trim();
+        if (!summary || summary.length > 500) return send(res, 502, { error: 'OpenRouter returned an empty or overly long draft. Please write the summary yourself.' });
+        return send(res, 200, { summary });
+      } catch (error) {
+        console.error('OpenRouter summary request failed:', error.name || 'Error');
+        return send(res, 502, { error: 'Could not reach OpenRouter. Check your internet connection and try again.' });
+      }
+    }
+    if (req.method === 'POST' && url.pathname === '/api/logout') {
+      const token = (req.headers.cookie || '').split(';').map(v => v.trim()).find(v => v.startsWith('hospital_session='))?.slice('hospital_session='.length);
+      if (token) { delete data.sessions[sessionKey(token)]; save(); }
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': 'hospital_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0' }); return res.end('{"ok":true}');
+    }
+    if (req.method === 'GET' && url.pathname === '/api/me') {
+      const user = authenticated(req); return user ? send(res, 200, { user }) : send(res, 401, { error: 'Not signed in' });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/dashboard') {
+      const user = requireRole(req, res, ['patient', 'receptionist', 'doctor']); if (!user) return;
+      let appointments = data.appointments;
+      if (user.role === 'patient') appointments = appointments.filter(a => a.patientId === user.id);
+      if (user.role === 'doctor') appointments = appointments.filter(a => a.doctorId === user.id);
+      if (user.role === 'receptionist') appointments = appointments.map(({ originalMessage, summary, ...appointment }) => appointment);
+      return send(res, 200, { appointments, notifications: data.notifications[user.id] || [], doctors: data.users.filter(u => u.role === 'doctor').map(safeUser) });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/appointments') {
+      const user = requireRole(req, res, ['patient']); if (!user) return;
+      const body = await readBody(req);
+      const patientName = String(body.patientName || '').trim();
+      const preferredTime = String(body.preferredTime || '').trim();
+      const originalMessage = String(body.originalMessage || '').trim();
+      const summary = String(body.approvedSummary || '').trim();
+      const doctor = data.users.find(item => item.id === String(body.doctorId || '') && item.role === 'doctor');
+      if (!patientName || patientName.length > 100) return send(res, 400, { error: 'Enter the patient’s full name (up to 100 characters).' });
+      if (!preferredTime || !Number.isFinite(new Date(preferredTime).getTime()) || new Date(preferredTime).getTime() <= Date.now()) return send(res, 400, { error: 'Choose a valid future preferred date and time.' });
+      const clinicTimeError = validatePatientPreferredTime(preferredTime);
+      if (clinicTimeError) return send(res, 400, { error: clinicTimeError });
+      if (!doctor) return send(res, 400, { error: 'Choose a doctor.' });
+      if (!originalMessage || originalMessage.length > 1200) return send(res, 400, { error: 'Add your original message (up to 1,200 characters).' });
+      if (!summary || summary.length > 500) return send(res, 400, { error: 'Add a summary of up to 500 characters.' });
+      if (body.summaryApproved !== true) return send(res, 400, { error: 'Review and approve the summary before sending your request.' });
+      const appointment = { id: crypto.randomUUID(), patientId: user.id, patientName, doctorId: doctor.id, doctorName: doctor.name, originalMessage, summary, preferredTime, scheduledAt: '', status: 'requested', createdAt: new Date().toISOString() };
+      data.appointments.unshift(appointment); addNotice('r1', `${patientName} requested an appointment.`, appointment.id); save();
+      return send(res, 201, { appointment });
+    }
+    const revisitMatch = url.pathname.match(/^\/api\/appointments\/([^/]+)\/revisit$/);
+    if (req.method === 'POST' && revisitMatch) {
+      const user = requireRole(req, res, ['patient']); if (!user) return;
+      const previous = data.appointments.find(a => a.id === revisitMatch[1] && a.patientId === user.id);
+      if (!previous) return send(res, 404, { error: 'Previous visit not found.' });
+      if (!previous.scheduledAt || new Date(previous.scheduledAt).getTime() > Date.now() || !['confirmed', 'rescheduled', 'completed'].includes(previous.status)) return send(res, 400, { error: 'You can request a revisit after your appointment time has passed.' });
+      const existingRevisit = data.appointments.find(a => a.followUpOf === previous.id && ['requested', 'confirmed', 'rescheduled'].includes(a.status));
+      if (existingRevisit) return send(res, 409, { error: 'A revisit request is already active for this visit.' });
+      const body = await readBody(req);
+      const preferredTime = String(body.preferredTime || '').trim();
+      const update = String(body.message || '').trim();
+      if (!preferredTime || !Number.isFinite(new Date(preferredTime).getTime()) || new Date(preferredTime).getTime() <= Date.now()) return send(res, 400, { error: 'Choose a valid future preferred date and time.' });
+      const clinicTimeError = validatePatientPreferredTime(preferredTime);
+      if (clinicTimeError) return send(res, 400, { error: clinicTimeError });
+      if (update.length > 1200) return send(res, 400, { error: 'Keep the update under 1,200 characters.' });
+      const appointment = { id: crypto.randomUUID(), patientId: user.id, patientName: previous.patientName, doctorId: previous.doctorId, doctorName: previous.doctorName, originalMessage: update ? previous.originalMessage + '\n\nPatient update since last visit: ' + update : previous.originalMessage, summary: previous.summary, preferredTime, scheduledAt: '', status: 'requested', createdAt: new Date().toISOString(), visitType: 'follow-up', followUpOf: previous.id };
+      data.appointments.unshift(appointment);
+      addNotice('r1', `${previous.patientName} requested a revisit with ${previous.doctorName}.`, appointment.id);
+      addNotice(previous.doctorId, `${previous.patientName} requested a revisit after their previous appointment.`, appointment.id);
+      save();
+      return send(res, 201, { appointment });
+    }
+    const bookingMatch = url.pathname.match(/^\/api\/appointments\/([^/]+)\/book$/);
+    if (req.method === 'POST' && bookingMatch) {
+      const user = requireRole(req, res, ['receptionist']); if (!user) return;
+      const appointment = data.appointments.find(a => a.id === bookingMatch[1]); const body = await readBody(req);
+      if (!appointment) return send(res, 404, { error: 'Appointment not found.' });
+      if (!body.scheduledAt) return send(res, 400, { error: 'Choose an appointment time.' });
+      const slotError = validateScheduleSlot(body.scheduledAt, appointment.id); if (slotError) return send(res, 409, { error: slotError });
+      appointment.scheduledAt = new Date(body.scheduledAt).toISOString(); appointment.status = 'confirmed';
+      addNotice(appointment.patientId, `Your appointment is booked for ${new Date(appointment.scheduledAt).toLocaleString()}.`, appointment.id);
+      addNotice(appointment.doctorId, `New appointment: ${appointment.patientName} at ${new Date(appointment.scheduledAt).toLocaleString()}.`, appointment.id); save();
+      return send(res, 200, { appointment });
+    }
+    const rescheduleMatch = url.pathname.match(/^\/api\/appointments\/([^/]+)\/reschedule$/);
+    if (req.method === 'POST' && rescheduleMatch) {
+      const user = requireRole(req, res, ['receptionist']); if (!user) return;
+      const appointment = data.appointments.find(a => a.id === rescheduleMatch[1]); const body = await readBody(req);
+      if (!appointment) return send(res, 404, { error: 'Appointment not found.' });
+      if (!body.scheduledAt) return send(res, 400, { error: 'Choose a new appointment time.' });
+      const slotError = validateScheduleSlot(body.scheduledAt, appointment.id); if (slotError) return send(res, 409, { error: slotError });
+      appointment.scheduledAt = new Date(body.scheduledAt).toISOString(); appointment.status = 'rescheduled';
+      addNotice(appointment.patientId, `Your appointment time has changed. New time: ${new Date(appointment.scheduledAt).toLocaleString()}. Please contact reception if this does not work for you.`, appointment.id);
+      addNotice(appointment.doctorId, `Updated appointment: ${appointment.patientName} at ${new Date(appointment.scheduledAt).toLocaleString()}.`, appointment.id); save();
+      return send(res, 200, { appointment });
+    }
+    const delayMatch = url.pathname.match(/^\/api\/appointments\/([^/]+)\/delay$/);
+    if (req.method === 'POST' && delayMatch) {
+      const user = requireRole(req, res, ['receptionist']); if (!user) return;
+      const appointment = data.appointments.find(a => a.id === delayMatch[1]);
+      if (!appointment) return send(res, 404, { error: 'Appointment not found.' });
+      if (!appointment.scheduledAt || !['confirmed', 'rescheduled'].includes(appointment.status)) return send(res, 400, { error: 'Only a booked appointment can receive a delay update.' });
+      const body = await readBody(req);
+      const delayMinutes = Number(body.delayMinutes);
+      const message = String(body.message || '').trim();
+      if (!Number.isInteger(delayMinutes) || delayMinutes < 5 || delayMinutes > 240) return send(res, 400, { error: 'Choose a delay between 5 and 240 minutes.' });
+      if (message.length > 200) return send(res, 400, { error: 'Keep the message under 200 characters.' });
+      appointment.delayMinutes = delayMinutes;
+      appointment.delayUpdatedAt = new Date().toISOString();
+      const extra = message ? ` Reception says: ${message}` : '';
+      addNotice(appointment.patientId, `Your appointment is expected to start about ${delayMinutes} minutes later than planned. Your original booked time is unchanged.${extra}`, appointment.id);
+      addNotice(appointment.doctorId, `${user.name} notified ${appointment.patientName} that the clinic is running about ${delayMinutes} minutes behind.`, appointment.id);
+      save();
+      return send(res, 200, { appointment });
+    }
+    const noticeMatch = url.pathname.match(/^\/api\/notifications\/([^/]+)\/read$/);
+    if (req.method === 'POST' && noticeMatch) {
+      const user = requireRole(req, res, ['patient', 'doctor', 'receptionist']); if (!user) return;
+      const notice = (data.notifications[user.id] || []).find(n => n.id === noticeMatch[1]); if (notice) notice.read = true; save(); return send(res, 200, { ok: true });
+    }
+    if (url.pathname.startsWith('/api/')) return send(res, 404, { error: 'Not found' });
+    const requested = url.pathname === '/' ? 'index.html' : decodeURIComponent(url.pathname.slice(1));
+    const file = path.resolve(FRONTEND, requested);
+    if (!file.startsWith(FRONTEND + path.sep) && file !== path.join(FRONTEND, 'index.html')) return send(res, 403, { error: 'Forbidden' });
+    fs.readFile(file, (error, contents) => {
+      if (error) { res.writeHead(404); return res.end('Not found'); }
+      const type = file.endsWith('.css') ? 'text/css' : file.endsWith('.js') ? 'text/javascript' : 'text/html';
+      res.writeHead(200, { 'Content-Type': `${type}; charset=utf-8` }); res.end(contents);
+    });
+  } catch (error) { console.error(error); send(res, 500, { error: 'Something went wrong. Please try again.' }); }
+});
+
+server.listen(PORT, () => console.log(`Server is running at http://localhost:${PORT}`));
