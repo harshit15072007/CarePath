@@ -15,10 +15,13 @@ A small no-SQL prototype for coordinating hospital appointments. It follows the 
 | Receptionist | `reception@care.test` | `Reception123!` |
 | Doctor | `doctor@care.test` | `Doctor123!` |
 
+Patients can also choose **Create a patient account** on the sign-in screen to register with their own email and password. Receptionist and doctor access remains limited to the supplied demo accounts.
+
 ## Included flow
 
 - Patients submit their original note, generate or write a short summary, review it, and approve it before sending.
 - Receptionists see requests, book a time, and reschedule when plans change.
+- Receptionists can set the doctor's weekly working days; patient preferences, timetable availability, and booking validation honor those days.
 - The patient and doctor see appointment updates in their own accounts.
 - Doctors can review the original note and patient-approved summary before the visit. Receptionists receive scheduling details without the health notes.
 - Sign-in is role-specific and the server checks the role on each protected action.
@@ -29,4 +32,4 @@ Copy `.env.example` to `.env` and add an OpenRouter API key to enable AI draft s
 
 ## Prototype limits
 
-This is a local demonstration, not a production-ready medical system. It has one demo patient, receptionist, and doctor. Sign-in sessions are stored as hashed, expiring records in the local JSON file, so refreshing the page or restarting the local server keeps you signed in for up to eight hours. The JSON file is not designed for simultaneous writes, multiple clinics, deployment, or real patient records. Use fictional data only.
+This is a local demonstration, not a production-ready medical system. It has demo receptionist and doctor accounts; patients can create their own accounts. Sign-in sessions are stored as hashed, expiring records in the local JSON file, so refreshing the page or restarting the local server keeps you signed in for up to eight hours. The JSON file is not designed for simultaneous writes, multiple clinics, deployment, or real patient records. Doctor availability currently supports weekly open/closed days, with fixed clinic hours (9:00 AM–5:00 PM) and 30-minute slots. Use fictional data only.

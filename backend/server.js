@@ -38,6 +38,7 @@ function loadData() {
     const initial = {
       users: demoUsers,
       appointments: [],
+      schedules: { d1: [1, 2, 3, 4, 5] },
       notifications: { p1: [], r1: [], d1: [] },
       sessions: {}
     };
@@ -48,6 +49,7 @@ function loadData() {
 }
 let data = loadData();
 data.sessions ||= {};
+data.schedules ||= { d1: [1, 2, 3, 4, 5] };
 function save() { fs.writeFileSync(DATA_FILE, JSON.stringify(data, null, 2)); }
 for (const [key, session] of Object.entries(data.sessions)) {
   if (session.expiresAt <= Date.now() || !data.users.some(user => user.id === session.userId)) delete data.sessions[key];
@@ -95,13 +97,14 @@ function validatePatientPreferredTime(value) {
   if (minutes < 9 * 60 || minutes > 16 * 60 + 30 || date.getMinutes() % 30 !== 0 || date.getSeconds() !== 0) return 'Choose a clinic time between 9:00 AM and 4:30 PM in 30-minute increments.';
   return null;
 }
-function validateScheduleSlot(value, appointmentId) {
+function validateScheduleSlot(value, appointmentId, doctorId = 'd1') {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return 'Choose a valid appointment time.';
   if (date.getTime() <= Date.now()) return 'Choose a future appointment time.';
   const minutes = date.getHours() * 60 + date.getMinutes();
   if (minutes < 9 * 60 || minutes > 16 * 60 + 30 || date.getMinutes() % 30 !== 0 || date.getSeconds() !== 0) return 'Choose an open 30-minute slot between 9:00 AM and 4:30 PM.';
-  const conflict = data.appointments.find(a => a.id !== appointmentId && a.doctorId === 'd1' && a.scheduledAt && Math.abs(new Date(a.scheduledAt).getTime() - date.getTime()) < 30 * 60 * 1000);
+  if (!(data.schedules[doctorId] || [1, 2, 3, 4, 5]).includes(date.getDay())) return 'This doctor is not available on that day. Choose another date.';
+  const conflict = data.appointments.find(a => a.id !== appointmentId && a.doctorId === doctorId && a.scheduledAt && Math.abs(new Date(a.scheduledAt).getTime() - date.getTime()) < 30 * 60 * 1000);
   if (conflict) return 'That slot is already booked. Choose an open time from the doctor timetable.';
   return null;
 }
@@ -111,10 +114,33 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/login') {
       const body = await readBody(req);
       const user = data.users.find(u => u.email.toLowerCase() === String(body.email || '').trim().toLowerCase() && u.role === body.role);
-      const attempt = user && crypto.scryptSync(String(body.password || ''), user.id, 64);
-      if (!user || !attempt || !crypto.timingSafeEqual(attempt, Buffer.from(user.passwordHash, 'hex'))) return send(res, 401, { error: 'Those sign-in details do not match this role.' });
+      const password = String(body.password || '');
+      const expectedHash = user && Buffer.from(user.passwordHash, 'hex');
+      const attempt = user && crypto.scryptSync(password, user.salt || user.id, 64);
+      const legacyAttempt = user && user.salt ? crypto.scryptSync(password, user.id, 64) : attempt;
+      const matches = user && expectedHash?.length === 64 && (crypto.timingSafeEqual(attempt, expectedHash) || crypto.timingSafeEqual(legacyAttempt, expectedHash));
+      if (!matches) return send(res, 401, { error: 'Those sign-in details do not match this role.' });
       const token = crypto.randomBytes(32).toString('hex'); data.sessions[sessionKey(token)] = { userId: user.id, expiresAt: Date.now() + 8 * 60 * 60 * 1000 }; save();
       res.writeHead(200, { 'Content-Type': 'application/json', 'Set-Cookie': `hospital_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800` });
+      return res.end(JSON.stringify({ user: safeUser(user) }));
+    }
+    if (req.method === 'POST' && url.pathname === '/api/register') {
+      const body = await readBody(req);
+      const name = String(body.name || '').trim();
+      const email = String(body.email || '').trim().toLowerCase();
+      const password = String(body.password || '');
+      if (name.length < 2 || name.length > 100) return send(res, 400, { error: 'Enter your name (2–100 characters).' });
+      if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res, 400, { error: 'Enter a valid email address.' });
+      if (password.length < 8 || password.length > 128) return send(res, 400, { error: 'Choose a password between 8 and 128 characters.' });
+      if (data.users.some(user => user.email.toLowerCase() === email)) return send(res, 409, { error: 'An account with this email already exists. Sign in instead.' });
+      const user = { id: crypto.randomUUID(), name, email, role: 'patient' };
+      user.salt = crypto.randomBytes(16).toString('hex');
+      user.passwordHash = crypto.scryptSync(password, user.salt, 64).toString('hex');
+      data.users.push(user); data.notifications[user.id] = [];
+      const token = crypto.randomBytes(32).toString('hex');
+      data.sessions[sessionKey(token)] = { userId: user.id, expiresAt: Date.now() + 8 * 60 * 60 * 1000 };
+      save();
+      res.writeHead(201, { 'Content-Type': 'application/json', 'Set-Cookie': `hospital_session=${token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800` });
       return res.end(JSON.stringify({ user: safeUser(user) }));
     }
     if (req.method === 'POST' && url.pathname === '/api/summarize') {
@@ -167,7 +193,19 @@ const server = http.createServer(async (req, res) => {
       if (user.role === 'patient') appointments = appointments.filter(a => a.patientId === user.id);
       if (user.role === 'doctor') appointments = appointments.filter(a => a.doctorId === user.id);
       if (user.role === 'receptionist') appointments = appointments.map(({ originalMessage, summary, ...appointment }) => appointment);
-      return send(res, 200, { appointments, notifications: data.notifications[user.id] || [], doctors: data.users.filter(u => u.role === 'doctor').map(safeUser) });
+      return send(res, 200, { appointments, notifications: data.notifications[user.id] || [], doctors: data.users.filter(u => u.role === 'doctor').map(safeUser), schedules: data.schedules });
+    }
+    if (req.method === 'POST' && url.pathname === '/api/schedules') {
+      const user = requireRole(req, res, ['receptionist']); if (!user) return;
+      const body = await readBody(req);
+      const doctor = data.users.find(item => item.id === String(body.doctorId || '') && item.role === 'doctor');
+      const days = [...new Set((Array.isArray(body.days) ? body.days : []).map(Number))].sort((a, b) => a - b);
+      if (!doctor) return send(res, 400, { error: 'Choose a valid doctor.' });
+      if (days.some(day => !Number.isInteger(day) || day < 0 || day > 6)) return send(res, 400, { error: 'Choose valid days of the week.' });
+      const bookedDays = data.appointments.filter(a => a.doctorId === doctor.id && a.scheduledAt && ['confirmed', 'rescheduled'].includes(a.status)).map(a => new Date(a.scheduledAt));
+      if (bookedDays.some(date => !days.includes(date.getDay()))) return send(res, 409, { error: 'A booked appointment falls on a day you are closing. Reschedule it first.' });
+      data.schedules[doctor.id] = days; save();
+      return send(res, 200, { schedules: data.schedules });
     }
     if (req.method === 'POST' && url.pathname === '/api/appointments') {
       const user = requireRole(req, res, ['patient']); if (!user) return;
@@ -179,9 +217,10 @@ const server = http.createServer(async (req, res) => {
       const doctor = data.users.find(item => item.id === String(body.doctorId || '') && item.role === 'doctor');
       if (!patientName || patientName.length > 100) return send(res, 400, { error: 'Enter the patient’s full name (up to 100 characters).' });
       if (!preferredTime || !Number.isFinite(new Date(preferredTime).getTime()) || new Date(preferredTime).getTime() <= Date.now()) return send(res, 400, { error: 'Choose a valid future preferred date and time.' });
+      if (!doctor) return send(res, 400, { error: 'Choose a doctor.' });
       const clinicTimeError = validatePatientPreferredTime(preferredTime);
       if (clinicTimeError) return send(res, 400, { error: clinicTimeError });
-      if (!doctor) return send(res, 400, { error: 'Choose a doctor.' });
+      if (!(data.schedules[doctor.id] || [1, 2, 3, 4, 5]).includes(new Date(preferredTime).getDay())) return send(res, 400, { error: 'This doctor is not available on that day. Choose another preferred date.' });
       if (!originalMessage || originalMessage.length > 1200) return send(res, 400, { error: 'Add your original message (up to 1,200 characters).' });
       if (!summary || summary.length > 500) return send(res, 400, { error: 'Add a summary of up to 500 characters.' });
       if (body.summaryApproved !== true) return send(res, 400, { error: 'Review and approve the summary before sending your request.' });
@@ -203,6 +242,7 @@ const server = http.createServer(async (req, res) => {
       if (!preferredTime || !Number.isFinite(new Date(preferredTime).getTime()) || new Date(preferredTime).getTime() <= Date.now()) return send(res, 400, { error: 'Choose a valid future preferred date and time.' });
       const clinicTimeError = validatePatientPreferredTime(preferredTime);
       if (clinicTimeError) return send(res, 400, { error: clinicTimeError });
+      if (!(data.schedules[previous.doctorId] || [1, 2, 3, 4, 5]).includes(new Date(preferredTime).getDay())) return send(res, 400, { error: 'This doctor is not available on that day. Choose another preferred date.' });
       if (update.length > 1200) return send(res, 400, { error: 'Keep the update under 1,200 characters.' });
       const appointment = { id: crypto.randomUUID(), patientId: user.id, patientName: previous.patientName, doctorId: previous.doctorId, doctorName: previous.doctorName, originalMessage: update ? previous.originalMessage + '\n\nPatient update since last visit: ' + update : previous.originalMessage, summary: previous.summary, preferredTime, scheduledAt: '', status: 'requested', createdAt: new Date().toISOString(), visitType: 'follow-up', followUpOf: previous.id };
       data.appointments.unshift(appointment);
@@ -232,7 +272,7 @@ const server = http.createServer(async (req, res) => {
       const appointment = data.appointments.find(a => a.id === bookingMatch[1]); const body = await readBody(req);
       if (!appointment) return send(res, 404, { error: 'Appointment not found.' });
       if (!body.scheduledAt) return send(res, 400, { error: 'Choose an appointment time.' });
-      const slotError = validateScheduleSlot(body.scheduledAt, appointment.id); if (slotError) return send(res, 409, { error: slotError });
+      const slotError = validateScheduleSlot(body.scheduledAt, appointment.id, appointment.doctorId); if (slotError) return send(res, 409, { error: slotError });
       appointment.scheduledAt = new Date(body.scheduledAt).toISOString(); appointment.status = 'confirmed'; appointment.visitStatus ||= 'waiting';
       addNotice(appointment.patientId, `Your appointment is booked for ${new Date(appointment.scheduledAt).toLocaleString()}.`, appointment.id);
       addNotice(appointment.doctorId, `New appointment: ${appointment.patientName} at ${new Date(appointment.scheduledAt).toLocaleString()}.`, appointment.id); save();
@@ -244,7 +284,7 @@ const server = http.createServer(async (req, res) => {
       const appointment = data.appointments.find(a => a.id === rescheduleMatch[1]); const body = await readBody(req);
       if (!appointment) return send(res, 404, { error: 'Appointment not found.' });
       if (!body.scheduledAt) return send(res, 400, { error: 'Choose a new appointment time.' });
-      const slotError = validateScheduleSlot(body.scheduledAt, appointment.id); if (slotError) return send(res, 409, { error: slotError });
+      const slotError = validateScheduleSlot(body.scheduledAt, appointment.id, appointment.doctorId); if (slotError) return send(res, 409, { error: slotError });
       appointment.scheduledAt = new Date(body.scheduledAt).toISOString(); appointment.status = 'rescheduled'; appointment.visitStatus = 'waiting';
       addNotice(appointment.patientId, `Your appointment time has changed. New time: ${new Date(appointment.scheduledAt).toLocaleString()}. Please contact reception if this does not work for you.`, appointment.id);
       addNotice(appointment.doctorId, `Updated appointment: ${appointment.patientName} at ${new Date(appointment.scheduledAt).toLocaleString()}.`, appointment.id); save();
