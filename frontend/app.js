@@ -10,6 +10,7 @@ let activeRole = 'patient';
 let authMode = 'login';
 let dashboardData = { appointments: [], notifications: [], doctors: [], schedules: {} };
 let currentUser = null;
+let timetableDoctorId = 'd1';
 const nowDate = new Date();
 let scheduleDate = [nowDate.getFullYear(), String(nowDate.getMonth() + 1).padStart(2, '0'), String(nowDate.getDate()).padStart(2, '0')].join('-');
 
@@ -23,6 +24,7 @@ const initials = name => name.split(' ').filter(Boolean).slice(-2).map(part => p
 const fmtDate = value => value ? new Intl.DateTimeFormat(i18n.locale, { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(value)) : i18n.translateText('Waiting for reception to book');
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const statusText = status => `<span class="status ${esc(status)}">${esc(i18n.translateText(status))}</span>`;
+function doctorSpecialty(doctorId, fallback = '') { return fallback || dashboardData.doctors.find(doctor => doctor.id === doctorId)?.specialty || 'Specialty not set'; }
 
 function bindLanguagePicker(selector) {
   const picker = document.querySelector(selector);
@@ -72,8 +74,8 @@ function renderHeader(showPatientNotifications = false) {
 function appointmentCard(a, mode) {
   const otherName = mode === 'doctor' ? a.patientName : a.doctorName;
   const primaryLabel = mode === 'doctor' ? 'Patient' : 'Doctor';
-  const secondaryName = mode === 'receptionist' ? `${a.patientName}${a.followUpOf ? ' · Revisit' : ''}` : mode === 'patient' ? 'General Medicine' : a.followUpOf ? 'Revisit · Visit summary ready' : 'Visit summary ready';
-  const action = mode === 'receptionist' && a.status !== 'completed' ? `<div class="actions">${a.scheduledAt ? `<button class="secondary" data-delay="${esc(a.id)}">Notify delay</button>` : `<button class="secondary" data-book="${esc(a.id)}">Book time</button>`}</div>` : mode === 'doctor' && a.scheduledAt && ['confirmed', 'rescheduled'].includes(a.status) && a.visitStatus !== 'completed' ? `<div class="actions"><button class="secondary" data-save-visit-status="${esc(a.id)}">Mark completed</button></div>` : '';
+  const secondaryName = mode === 'receptionist' ? `${a.patientName}${a.followUpOf ? ' · Revisit' : ''} · ${doctorSpecialty(a.doctorId, a.specialty)}` : mode === 'patient' ? doctorSpecialty(a.doctorId, a.specialty) : a.followUpOf ? `Revisit · ${doctorSpecialty(a.doctorId, a.specialty)}` : `Visit summary ready · ${doctorSpecialty(a.doctorId, a.specialty)}`;
+  const action = mode === 'receptionist' && a.status !== 'completed' && a.visitStatus !== 'completed' ? `<div class="actions">${a.scheduledAt ? `<button class="secondary" data-delay="${esc(a.id)}">Notify delay</button>` : `<button class="secondary" data-book="${esc(a.id)}">Book time</button>`}</div>` : mode === 'doctor' && a.scheduledAt && ['confirmed', 'rescheduled'].includes(a.status) && a.visitStatus !== 'completed' ? `<div class="actions"><button class="secondary" data-save-visit-status="${esc(a.id)}">Mark completed</button></div>` : '';
   const delayInfo = a.delayMinutes ? `<div class="delay-alert">Reception update: about ${esc(a.delayMinutes)} minutes behind</div>` : '';
   const noteContent = mode === 'receptionist' ? `<div class="summary-box">Private to patient and doctor</div>` : `<div class="summary-box"><strong>Original note</strong><br>${esc(a.originalMessage || a.summary)}</div>${a.summary ? `<div class="summary-box approved-summary"><strong>Patient-reviewed summary</strong><br>${esc(a.summary)}</div>` : ''}${delayInfo}`;
   return `<article class="appointment"><div><div class="icon-label">${primaryLabel}</div><div class="${mode === 'doctor' ? 'patient-name' : 'doctor-name'}">${esc(otherName)}</div><div class="summary-line">${esc(secondaryName)}</div></div><div><div class="icon-label">Appointment</div><div class="appointment-meta">${esc(fmtDate(a.scheduledAt || a.preferredTime))}</div><div style="margin-top:7px">${statusText(a.status)}${a.scheduledAt ? `<div class="visit-status-line"><span class="icon-label">Visit status</span>${visitStatusMarkup(a.visitStatus || 'waiting')}</div>` : ''}</div></div><div><div class="icon-label">${mode === 'receptionist' ? 'Care note' : 'Visit notes'}</div>${noteContent}</div>${action}</article>`;
@@ -98,26 +100,33 @@ function patientOverviewMarkup(appts) {
   const lastVisit = appts.filter(a => a.scheduledAt && (a.visitStatus === 'completed' || new Date(a.scheduledAt) < now) && ['confirmed', 'rescheduled'].includes(a.status)).sort((a, b) => new Date(b.scheduledAt) - new Date(a.scheduledAt))[0];
   const activeRevisit = lastVisit && appts.find(a => a.followUpOf === lastVisit.id && (a.status === 'requested' || (['confirmed', 'rescheduled'].includes(a.status) && a.visitStatus !== 'completed')));
   if (!upcoming && !pending && !lastVisit) return `<section class="patient-welcome"><div class="patient-welcome-copy"><div class="icon-label">YOUR CARE, MADE SIMPLE</div><h2>Ready to book your visit?</h2><p>Share a short note with your doctor. Reception will check the timetable and confirm a time with you.</p></div><button class="primary" data-open-booking>Request an appointment <span aria-hidden="true">→</span></button></section>`;
-  return `<section class="patient-overview">${upcoming ? `<article class="patient-visit-card"><div class="overview-card-heading"><div><div class="icon-label">YOUR NEXT VISIT</div><h2>${esc(fmtDate(upcoming.scheduledAt))}</h2></div>${statusText(upcoming.status)}</div><div class="visit-doctor">${esc(upcoming.doctorName)} <span>· General Medicine</span></div><div class="visit-note">${upcoming.delayMinutes ? `Reception says the clinic is running about ${esc(upcoming.delayMinutes)} minutes behind. Check your notifications for details.` : 'Your doctor has your note and is ready for your visit.'}</div></article>` : ''}${pending ? `<article class="patient-request-card"><div class="icon-label">${pending.followUpOf ? 'REVISIT REQUEST' : 'APPOINTMENT REQUEST'}</div><h2>${pending.followUpOf ? 'Reception is arranging your revisit' : 'Reception is reviewing your request'}</h2><p>${pending.preferredTime ? `You preferred ${esc(fmtDate(pending.preferredTime))}.` : 'You haven’t chosen a preferred time.'} We’ll let you know when a visit time is confirmed.</p>${statusText(pending.status)}</article>` : ''}${lastVisit ? `<article class="patient-request-card revisit-card"><div class="overview-card-heading"><div><div class="icon-label">PREVIOUS VISIT</div><h2>${esc(fmtDate(lastVisit.scheduledAt))}</h2></div>${visitStatusMarkup(lastVisit.visitStatus || 'waiting')}</div><div class="visit-doctor">${esc(lastVisit.doctorName)} <span>· General Medicine</span></div><p>Need to check in after your treatment? Request a revisit using the details from this visit.</p>${activeRevisit ? `<span class="status ${activeRevisit.status === 'requested' ? 'requested' : 'confirmed'}">${activeRevisit.status === 'requested' ? 'Revisit requested' : 'Revisit booked'}</span>` : lastVisit.visitStatus === 'completed' ? `<button class="secondary revisit-button" data-revisit="${esc(lastVisit.id)}">Request a revisit</button>` : `<span class="visit-waiting-note">Your doctor will update this visit when it’s complete.</span>`}</article>` : ''}</section><div class="patient-overview-actions"><button class="secondary" data-open-booking>Request another appointment</button></div>`;
+  return `<section class="patient-overview">${upcoming ? `<article class="patient-visit-card"><div class="overview-card-heading"><div><div class="icon-label">YOUR NEXT VISIT</div><h2>${esc(fmtDate(upcoming.scheduledAt))}</h2></div>${statusText(upcoming.status)}</div><div class="visit-doctor">${esc(upcoming.doctorName)} <span>· ${esc(doctorSpecialty(upcoming.doctorId, upcoming.specialty))}</span></div><div class="visit-note">${upcoming.delayMinutes ? `Reception says the clinic is running about ${esc(upcoming.delayMinutes)} minutes behind. Check your notifications for details.` : 'Your doctor has your note and is ready for your visit.'}</div></article>` : ''}${pending ? `<article class="patient-request-card"><div class="icon-label">${pending.followUpOf ? 'REVISIT REQUEST' : 'APPOINTMENT REQUEST'}</div><h2>${pending.followUpOf ? 'Reception is arranging your revisit' : 'Reception is reviewing your request'}</h2><p>${pending.preferredTime ? `You preferred ${esc(fmtDate(pending.preferredTime))}.` : 'You haven’t chosen a preferred time.'} We’ll let you know when a visit time is confirmed.</p>${statusText(pending.status)}</article>` : ''}${lastVisit ? `<article class="patient-request-card revisit-card"><div class="overview-card-heading"><div><div class="icon-label">PREVIOUS VISIT</div><h2>${esc(fmtDate(lastVisit.scheduledAt))}</h2></div>${visitStatusMarkup(lastVisit.visitStatus || 'waiting')}</div><div class="visit-doctor">${esc(lastVisit.doctorName)} <span>· ${esc(doctorSpecialty(lastVisit.doctorId, lastVisit.specialty))}</span></div><p>Need to check in after your treatment? Request a revisit using the details from this visit.</p>${activeRevisit ? `<span class="status ${activeRevisit.status === 'requested' ? 'requested' : 'confirmed'}">${activeRevisit.status === 'requested' ? 'Revisit requested' : 'Revisit booked'}</span>` : lastVisit.visitStatus === 'completed' ? `<button class="secondary revisit-button" data-revisit="${esc(lastVisit.id)}">Request a revisit</button>` : `<span class="visit-waiting-note">Your doctor will update this visit when it’s complete.</span>`}</article>` : ''}</section><div class="patient-overview-actions"><button class="secondary" data-open-booking>Request another appointment</button></div>`;
 }
 function localDayKey(value) {
   const date = new Date(value);
   return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 }
-function slotsPastCount(day) {
+function slotsPastCount(day, startTime, endTime) {
   const now = new Date();
-  if (day < localDayKey(now)) return 16;
+  const start = timeToMinutes(startTime);
+  const end = timeToMinutes(endTime);
+  const total = Math.max(0, (end - start) / 30);
+  if (day < localDayKey(now)) return total;
   if (day > localDayKey(now)) return 0;
-  return Math.min(16, Math.max(0, Math.ceil((now.getHours() * 60 + now.getMinutes() - 9 * 60) / 30)));
+  return Math.min(total, Math.max(0, Math.ceil((now.getHours() * 60 + now.getMinutes() - start) / 30)));
 }
+function timeToMinutes(value) { const [hours, minutes] = String(value || '09:00').split(':').map(Number); return hours * 60 + minutes; }
 function receptionistScheduleMarkup(appts) {
-  const doctor = dashboardData.doctors[0] || { id: 'd1', name: 'Dr. Meera Iyer' };
-  const workingDays = dashboardData.schedules?.[doctor.id] || [1, 2, 3, 4, 5];
+  const doctor = dashboardData.doctors.find(item => item.id === timetableDoctorId) || dashboardData.doctors[0] || { id: 'd1', name: 'Dr. Meera Iyer', specialty: 'Cardiologist' };
+  timetableDoctorId = doctor.id;
+  const schedule = dashboardData.schedules?.[doctor.id] || { days: [1, 2, 3, 4, 5], startTime: '09:00', endTime: '17:00' };
+  const workingDays = schedule.days || [1, 2, 3, 4, 5];
   const selectedDay = new Date(`${scheduleDate}T12:00:00`).getDay();
   const isWorkingDay = workingDays.includes(selectedDay);
-  const dayAppointments = appts.filter(a => a.scheduledAt && localDayKey(a.scheduledAt) === scheduleDate);
-  const slots = Array.from({ length: 16 }, (_, index) => {
-    const minutes = 9 * 60 + index * 30;
+  const dayAppointments = appts.filter(a => a.doctorId === doctor.id && a.scheduledAt && localDayKey(a.scheduledAt) === scheduleDate);
+  const totalSlots = Math.max(0, (timeToMinutes(schedule.endTime) - timeToMinutes(schedule.startTime)) / 30);
+  const slots = Array.from({ length: totalSlots }, (_, index) => {
+    const minutes = timeToMinutes(schedule.startTime) + index * 30;
     const hour = Math.floor(minutes / 60);
     const minute = minutes % 60;
     const label = new Intl.DateTimeFormat(i18n.locale, { hour: 'numeric', minute: '2-digit' }).format(new Date(2000, 0, 1, hour, minute));
@@ -128,9 +137,10 @@ function receptionistScheduleMarkup(appts) {
   }).join('');
   const occupied = dayAppointments.length;
   const futureBooked = dayAppointments.filter(a => new Date(a.scheduledAt) >= new Date()).length;
-  const available = isWorkingDay ? Math.max(0, 16 - slotsPastCount(scheduleDate) - futureBooked) : 0;
+  const available = isWorkingDay ? Math.max(0, totalSlots - slotsPastCount(scheduleDate, schedule.startTime, schedule.endTime) - futureBooked) : 0;
   const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  return `<section class="panel schedule-panel"><div class="panel-top"><div><div class="icon-label">DOCTOR TIMETABLE</div><h2>${esc(doctor.name)} · General Medicine</h2><div class="panel-note" style="margin-top:5px">Clinic hours · 9:00 AM–5:00 PM · 30-minute appointments</div></div><label class="schedule-date-label">Schedule date<input id="schedule-date" type="date" value="${scheduleDate}"></label></div><div class="schedule-hours-editor"><div><strong>Weekly availability</strong><span>Changes are saved for this doctor.</span></div><div class="schedule-day-list">${weekdays.map((day, index) => `<label><input type="checkbox" data-workday="${index}" ${workingDays.includes(index) ? 'checked' : ''}>${day}</label>`).join('')}<button type="button" class="secondary" id="save-schedule">Save days</button></div></div><div class="schedule-summary"><span><i class="key-dot busy-dot"></i>${occupied} booked</span><span><i class="key-dot available-dot"></i>${available} open</span></div><div class="schedule-grid">${slots}</div></section>`;
+  const doctorOptions = dashboardData.doctors.map(item => `<option value="${esc(item.id)}" ${item.id === doctor.id ? 'selected' : ''}>${esc(item.name)} · ${esc(item.specialty || 'Specialty not set')}</option>`).join('');
+  return `<section class="panel schedule-panel"><div class="panel-top"><div><div class="icon-label">DOCTOR TIMETABLE</div><h2>${esc(doctor.name)} · ${esc(doctor.specialty || 'Specialty not set')}</h2><div class="panel-note" style="margin-top:5px">30-minute appointments · ${esc(schedule.startTime)}–${esc(schedule.endTime)}</div></div><div class="schedule-controls"><label class="schedule-date-label">Doctor<select id="timetable-doctor">${doctorOptions}</select></label><label class="schedule-date-label">Schedule date<input id="schedule-date" type="date" value="${scheduleDate}"></label></div></div><div class="schedule-hours-editor"><div><strong>Weekly availability for ${esc(doctor.name)}</strong><span>Changes are saved per doctor.</span></div><div class="schedule-day-list">${weekdays.map((day, index) => `<label><input type="checkbox" data-workday="${index}" ${workingDays.includes(index) ? 'checked' : ''}>${day}</label>`).join('')}<label class="hours-input">Opens<input type="time" id="schedule-start" value="${esc(schedule.startTime)}" step="1800"></label><label class="hours-input">Closes<input type="time" id="schedule-end" value="${esc(schedule.endTime)}" step="1800"></label><button type="button" class="secondary" id="save-schedule">Save timetable</button></div></div><div class="schedule-summary"><span><i class="key-dot busy-dot"></i>${occupied} booked</span><span><i class="key-dot available-dot"></i>${available} open</span></div><div class="schedule-grid">${slots}</div></section>`;
 }
 function renderDashboard() {
   const role = currentUser.role;
@@ -151,10 +161,11 @@ function renderDashboard() {
   document.querySelectorAll('[data-book]').forEach(button => button.addEventListener('click', () => openBooking(button.dataset.book)));
   document.querySelectorAll('[data-delay]').forEach(button => button.addEventListener('click', () => openDelay(button.dataset.delay)));
   document.querySelector('#schedule-date')?.addEventListener('change', event => { if (event.target.value) { scheduleDate = event.target.value; renderDashboard(); } });
+  document.querySelector('#timetable-doctor')?.addEventListener('change', event => { timetableDoctorId = event.target.value; renderDashboard(); });
   document.querySelector('#save-schedule')?.addEventListener('click', async event => {
     const button = event.currentTarget; button.disabled = true;
     const days = [...document.querySelectorAll('[data-workday]:checked')].map(input => Number(input.dataset.workday));
-    try { await api('/api/schedules', { method: 'POST', body: JSON.stringify({ doctorId: dashboardData.doctors[0]?.id || 'd1', days }) }); await loadDashboard(); toast('Doctor availability saved.'); }
+    try { await api('/api/schedules', { method: 'POST', body: JSON.stringify({ doctorId: timetableDoctorId, days, startTime: document.querySelector('#schedule-start').value, endTime: document.querySelector('#schedule-end').value }) }); await loadDashboard(); toast('Doctor timetable saved.'); }
     catch (error) { button.disabled = false; toast(error.message); }
   });
   document.querySelectorAll('[data-open-booking]').forEach(button => button.addEventListener('click', renderPatientBooking));
@@ -168,20 +179,22 @@ function nextHalfHourLocal() {
   next.setMinutes(Math.ceil(currentMinutes / 30) * 30, 0, 0);
   return new Date(next.getTime() - next.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
 }
-function validateClinicPreferenceInput(input) {
+function validateClinicPreferenceInput(input, doctorIdOverride = '') {
   if (!input.value) { input.setCustomValidity(''); return false; }
   const date = new Date(input.value);
   const minutes = date.getHours() * 60 + date.getMinutes();
-  const selectedDoctor = document.querySelector('#doctorId')?.value || dashboardData.doctors[0]?.id || 'd1';
-  const workingDays = dashboardData.schedules?.[selectedDoctor] || [1, 2, 3, 4, 5];
-  const validTime = Number.isFinite(date.getTime()) && minutes >= 9 * 60 && minutes <= 16 * 60 + 30 && date.getMinutes() % 30 === 0;
-  const valid = validTime && workingDays.includes(date.getDay());
-  input.setCustomValidity(valid ? '' : i18n.translateText(validTime ? 'This doctor is not available on that day. Choose another preferred date.' : 'Choose a clinic time between 9:00 AM and 4:30 PM in 30-minute increments.'));
+  const selectedDoctor = doctorIdOverride || document.querySelector('#doctorId')?.value || dashboardData.doctors[0]?.id || 'd1';
+  const schedule = dashboardData.schedules?.[selectedDoctor] || { days: [1, 2, 3, 4, 5], startTime: '09:00', endTime: '17:00' };
+  const validTime = Number.isFinite(date.getTime()) && minutes >= timeToMinutes(schedule.startTime) && minutes + 30 <= timeToMinutes(schedule.endTime) && date.getMinutes() % 30 === 0;
+  const validDay = (schedule.days || []).includes(date.getDay());
+  const valid = validTime && validDay;
+  const reason = !validDay ? 'This doctor is not available on that day. Choose another preferred date.' : `Choose a 30-minute time between ${schedule.startTime} and ${schedule.endTime}.`;
+  input.setCustomValidity(valid ? '' : i18n.translateText(reason));
   return valid;
 }
 function patientRequestForm() {
   const minimum = nextHalfHourLocal();
-  return `<section class="panel"><div class="panel-top"><h2>Appointment details</h2><span class="panel-note">Fields marked * are required</span></div><form id="request-form" class="request-grid"><div class="field"><label for="patientName">Patient full name <span class="required-mark">*</span></label><input id="patientName" name="patientName" type="text" autocomplete="name" maxlength="100" placeholder="Enter your full name" required></div><div class="field"><label for="preferredTime">Preferred date and time <span class="required-mark">*</span></label><input type="datetime-local" id="preferredTime" name="preferredTime" min="${minimum}" step="1800" required><div class="field-hint">Choose a weekday, 9:00 AM–4:30 PM.</div></div><div class="field full"><label for="doctorId">Doctor <span class="required-mark">*</span></label><select id="doctorId" name="doctorId" required><option value="" disabled selected>Select a doctor</option>${dashboardData.doctors.map(doctor => `<option value="${esc(doctor.id)}">${esc(doctor.name)} · General Medicine</option>`).join('')}</select></div><div class="field full"><label for="originalMessage">Your message <span class="required-mark">*</span></label><textarea id="originalMessage" name="originalMessage" maxlength="1200" required placeholder="Describe what is bothering you and when it started…"></textarea><div class="field-hint">Your original wording will stay visible to you and your doctor.</div></div><div class="field full ai-draft-control"><div><label>Create a draft summary with AI</label><p>Optional. Only your message is sent when you choose to generate a draft.</p></div><button class="secondary" id="generate-summary" type="button">Create AI draft</button></div><label class="ai-consent full"><input id="ai-consent" type="checkbox"><span>Optional: I agree to send my message to OpenRouter to create a draft summary.</span></label><div class="field full"><label for="approvedSummary">Summary for your doctor <span class="required-mark">*</span></label><textarea id="approvedSummary" name="approvedSummary" maxlength="500" required placeholder="Create a draft with AI, or write a short summary yourself…"></textarea><div class="helper booking-summary-helper">AI can make mistakes. Review and edit the summary before sharing it.<span id="summary-count">0 / 500</span></div></div><label class="summary-approval full"><input id="summaryApproved" name="summaryApproved" type="checkbox" required><span>I reviewed this summary and approve sharing it with my doctor. <b class="required-mark">*</b></span></label><div class="form-actions full"><button class="primary" type="submit">Send request to reception</button></div></form></section>`;
+  return `<section class="panel"><div class="panel-top"><h2>Appointment details</h2><span class="panel-note">Fields marked * are required</span></div><form id="request-form" class="request-grid"><div class="field"><label for="patientName">Patient full name <span class="required-mark">*</span></label><input id="patientName" name="patientName" type="text" autocomplete="name" maxlength="100" placeholder="Enter your full name" required></div><div class="field"><label for="preferredTime">Preferred date and time <span class="required-mark">*</span></label><input type="datetime-local" id="preferredTime" name="preferredTime" min="${minimum}" step="1800" required><div class="field-hint" id="schedule-hint">Select a doctor to see clinic hours and available days.</div></div><div class="field full"><label for="doctorId">Doctor and specialty <span class="required-mark">*</span></label><select id="doctorId" name="doctorId" required><option value="" disabled selected>Select a doctor</option>${dashboardData.doctors.map(doctor => `<option value="${esc(doctor.id)}">${esc(doctor.name)} · ${esc(doctor.specialty || 'Specialty not set')}</option>`).join('')}</select></div><div class="field full"><label for="originalMessage">Your message <span class="required-mark">*</span></label><textarea id="originalMessage" name="originalMessage" maxlength="1200" required placeholder="Describe what is bothering you and when it started…"></textarea><div class="field-hint">Your original wording will stay visible to you and your doctor.</div></div><div class="field full ai-draft-control"><div><label>Create a draft summary with AI</label><p>Clicking the button sends your note to OpenRouter for processing.</p></div><button class="secondary" id="generate-summary" type="button">Create AI draft</button></div><div class="field full"><label for="approvedSummary">Summary for your doctor <span class="required-mark">*</span></label><textarea id="approvedSummary" name="approvedSummary" maxlength="500" required placeholder="Write a short summary for your doctor…"></textarea><div class="helper booking-summary-helper">Review and approve your summary before sharing it.<span id="summary-count">0 / 500</span></div></div><label class="summary-approval full"><input id="summaryApproved" name="summaryApproved" type="checkbox" required><span>I reviewed this summary and approve sharing it with my doctor. <b class="required-mark">*</b></span></label><div class="form-actions full"><button class="primary" type="submit">Send request to reception</button></div></form></section>`;
 }
 function localDateTimeValue(date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -192,12 +205,14 @@ function findOpenTimeSuggestions(appointment, preferredValue) {
   const firstDay = new Date(preferred); firstDay.setHours(0, 0, 0, 0);
   const now = new Date();
   const candidates = [];
+  const schedule = dashboardData.schedules?.[appointment.doctorId] || { days: [1, 2, 3, 4, 5], startTime: '09:00', endTime: '17:00' };
+  const start = timeToMinutes(schedule.startTime);
+  const slotCount = Math.max(0, (timeToMinutes(schedule.endTime) - start) / 30);
   for (let dayOffset = 0; dayOffset < 14; dayOffset++) {
     const day = new Date(firstDay); day.setDate(day.getDate() + dayOffset);
-    const workingDays = dashboardData.schedules?.[appointment.doctorId] || [1, 2, 3, 4, 5];
-    if (!workingDays.includes(day.getDay())) continue;
-    for (let slotIndex = 0; slotIndex < 16; slotIndex++) {
-      const slot = new Date(day); slot.setHours(9 + Math.floor(slotIndex / 2), (slotIndex % 2) * 30, 0, 0);
+    if (!(schedule.days || []).includes(day.getDay())) continue;
+    for (let slotIndex = 0; slotIndex < slotCount; slotIndex++) {
+      const slot = new Date(day); slot.setHours(0, start + slotIndex * 30, 0, 0);
       if (slot <= now) continue;
       if (appointment.scheduledAt && Math.abs(slot.getTime() - new Date(appointment.scheduledAt).getTime()) < 30 * 60 * 1000) continue;
       const occupied = dashboardData.appointments.some(item => item.id !== appointment.id && item.doctorId === appointment.doctorId && item.scheduledAt && Math.abs(new Date(item.scheduledAt).getTime() - slot.getTime()) < 30 * 60 * 1000);
@@ -214,8 +229,9 @@ function openBooking(id) {
   const value = isReschedule ? localDateTimeValue(new Date(appointment.scheduledAt)) : appointment.preferredTime || `${scheduleDate}T09:00`;
   const preferredValue = appointment.scheduledAt || appointment.preferredTime;
   const suggestions = findOpenTimeSuggestions(appointment, preferredValue);
-  const suggestionsMarkup = suggestions.length ? `<div class="slot-suggestions"><div><strong>Closest open times</strong><span>Matched to ${esc(fmtDate(preferredValue))}</span></div><div class="slot-suggestion-list">${suggestions.map(time => `<button type="button" class="secondary slot-suggestion" data-suggest-time="${localDateTimeValue(time)}">${esc(fmtDate(time.toISOString()))}</button>`).join('')}</div></div>` : `<div class="slot-suggestions empty-suggestions">No open times found in the next 14 days. Choose another time or update the doctor’s schedule.</div>`;
-  app.insertAdjacentHTML('beforeend', `<div class="modal-backdrop" id="modal"><section class="modal-card"><div class="panel-top"><h2>${isReschedule ? 'Change appointment time' : isFollowUp ? 'Confirm revisit' : 'Confirm appointment'}</h2><button class="quiet" id="close-modal" aria-label="Close">✕</button></div><p class="helper"><strong>${esc(appointment.patientName)}</strong> · ${isFollowUp ? 'Revisit request' : 'Appointment request'}</p><p class="helper">Choose an open 30-minute slot from the doctor timetable (9:00 AM–5:00 PM).</p>${suggestionsMarkup}<form id="booking-form"><div class="field"><label for="scheduledAt">${isReschedule ? 'New appointment time' : isFollowUp ? 'Revisit appointment time' : 'Appointment time'}</label><input id="scheduledAt" name="scheduledAt" type="datetime-local" step="1800" min="${minimum}" value="${value}" required></div><button class="primary wide">${isReschedule ? 'Confirm new time' : isFollowUp ? 'Confirm revisit' : 'Confirm booking'}</button></form></section></div>`);
+  const schedule = dashboardData.schedules?.[appointment.doctorId] || { startTime: '09:00', endTime: '17:00' };
+  const suggestionsMarkup = suggestions.length ? `<div class="slot-suggestions"><div><strong>Closest open times</strong><span>Matched to ${esc(fmtDate(preferredValue))}</span></div><div class="slot-suggestion-list">${suggestions.map(time => `<button type="button" class="secondary slot-suggestion" data-suggest-time="${localDateTimeValue(time)}">${esc(fmtDate(time.toISOString()))}</button>`).join('')}</div></div>` : `<div class="slot-suggestions empty-suggestions">No open times found in the next 14 days for this doctor. Check their timetable or choose another date.</div>`;
+  app.insertAdjacentHTML('beforeend', `<div class="modal-backdrop" id="modal"><section class="modal-card"><div class="panel-top"><h2>${isReschedule ? 'Change appointment time' : isFollowUp ? 'Confirm revisit' : 'Confirm appointment'}</h2><button class="quiet" id="close-modal" aria-label="Close">✕</button></div><p class="helper"><strong>${esc(appointment.patientName)}</strong> · ${esc(appointment.doctorName)} · ${esc(doctorSpecialty(appointment.doctorId, appointment.specialty))}</p><p class="helper">Choose an open 30-minute slot between ${esc(schedule.startTime)} and ${esc(schedule.endTime)}.</p>${suggestionsMarkup}<form id="booking-form"><div class="field"><label for="scheduledAt">${isReschedule ? 'New appointment time' : isFollowUp ? 'Revisit appointment time' : 'Appointment time'}</label><input id="scheduledAt" name="scheduledAt" type="datetime-local" step="1800" min="${minimum}" value="${value}" required></div><button class="primary wide">${isReschedule ? 'Confirm new time' : isFollowUp ? 'Confirm revisit' : 'Confirm booking'}</button></form></section></div>`);
   document.querySelector('#close-modal').addEventListener('click', () => document.querySelector('#modal').remove());
   document.querySelectorAll('[data-suggest-time]').forEach(button => button.addEventListener('click', () => { document.querySelector('#scheduledAt').value = button.dataset.suggestTime; }));
   document.querySelector('#modal').addEventListener('click', event => { if (event.target.id === 'modal') event.target.remove(); });
@@ -225,10 +241,13 @@ function openRevisit(id) {
   const appointment = dashboardData.appointments.find(a => a.id === id);
   if (!appointment || !appointment.scheduledAt || new Date(appointment.scheduledAt) >= new Date()) return;
   const minimum = nextHalfHourLocal();
+  const schedule = dashboardData.schedules?.[appointment.doctorId] || { startTime: '09:00', endTime: '17:00' };
   app.insertAdjacentHTML('beforeend', `<div class="modal-backdrop" id="revisit-modal"><section class="modal-card"><div class="panel-top"><h2>Request a revisit</h2><button class="quiet" id="close-revisit" aria-label="Close">✕</button></div><p class="helper">Your doctor and previous visit details will carry over, so you only need to choose a preferred time.</p><p class="helper"><strong>${esc(appointment.doctorName)}</strong> · Previous visit ${esc(fmtDate(appointment.scheduledAt))}</p><form id="revisit-form"><div class="field"><label for="revisitTime">Preferred date and time</label><input id="revisitTime" name="preferredTime" type="datetime-local" min="${minimum}" step="1800" required><div class="field-hint">Clinic hours are 9:00 AM–5:00 PM; the last appointment starts at 4:30 PM.</div></div><div class="field"><label for="revisitUpdate">Anything new to tell the doctor? <span class="optional">Optional</span></label><textarea id="revisitUpdate" name="message" maxlength="1200" placeholder="Add a short update since your last visit…"></textarea></div><button class="primary wide" type="submit">Send revisit request</button></form></section></div>`);
+  const daysLabel = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].filter((_, day) => (schedule.days || []).includes(day)).join(', ');
+  document.querySelector('#revisit-form .field-hint').textContent = `Available ${daysLabel || 'no days'} · ${schedule.startTime}–${schedule.endTime}.`;
   document.querySelector('#close-revisit').addEventListener('click', () => document.querySelector('#revisit-modal').remove());
   document.querySelector('#revisit-modal').addEventListener('click', event => { if (event.target.id === 'revisit-modal') event.target.remove(); });
-  document.querySelector('#revisit-form').addEventListener('submit', async event => { event.preventDefault(); const timeInput = event.currentTarget.querySelector('#revisitTime'); if (!validateClinicPreferenceInput(timeInput)) { timeInput.reportValidity(); return; } const form = new FormData(event.currentTarget); try { await api(`/api/appointments/${id}/revisit`, { method: 'POST', body: JSON.stringify({ preferredTime: form.get('preferredTime'), message: form.get('message') }) }); document.querySelector('#revisit-modal').remove(); toast('Revisit request sent to reception.'); await loadDashboard(); } catch (error) { toast(error.message); } });
+  document.querySelector('#revisit-form').addEventListener('submit', async event => { event.preventDefault(); const timeInput = event.currentTarget.querySelector('#revisitTime'); if (!validateClinicPreferenceInput(timeInput, appointment.doctorId)) { timeInput.reportValidity(); return; } const form = new FormData(event.currentTarget); try { await api(`/api/appointments/${id}/revisit`, { method: 'POST', body: JSON.stringify({ preferredTime: form.get('preferredTime'), message: form.get('message') }) }); document.querySelector('#revisit-modal').remove(); toast('Revisit request sent to reception.'); await loadDashboard(); } catch (error) { toast(error.message); } });
 }
 function bindPatientRequestForm() {
   const form = document.querySelector('#request-form');
@@ -238,8 +257,7 @@ function bindPatientRequestForm() {
   generate?.addEventListener('click', async () => {
     const originalMessage = document.querySelector('#originalMessage').value.trim();
     if (!originalMessage) { toast('Write your message first.'); return; }
-    if (!document.querySelector('#ai-consent').checked) { toast('Please agree before sending your note to the AI service.'); return; }
-    generate.disabled = true; generate.textContent = i18n.translateText('Creating draft…');
+    generate.disabled = true; generate.textContent = 'Creating draft…';
     try {
       const result = await api('/api/summarize', { method: 'POST', body: JSON.stringify({ originalMessage, language: i18n.lang }) });
       summary.value = result.summary;
@@ -247,11 +265,16 @@ function bindPatientRequestForm() {
       document.querySelector('#summaryApproved').checked = false;
       toast('Draft ready. Review and approve it before sending.');
     } catch (error) { toast(error.message); }
-    finally { generate.disabled = false; generate.textContent = i18n.translateText('Create AI draft'); }
+    finally { generate.disabled = false; generate.textContent = 'Create AI draft'; }
   });
   const preferredTimeInput = form?.querySelector('#preferredTime');
   preferredTimeInput?.addEventListener('input', () => validateClinicPreferenceInput(preferredTimeInput));
-  form?.querySelector('#doctorId')?.addEventListener('change', () => { if (preferredTimeInput?.value) validateClinicPreferenceInput(preferredTimeInput); });
+  form?.querySelector('#doctorId')?.addEventListener('change', event => {
+    const schedule = dashboardData.schedules?.[event.target.value];
+    const hint = document.querySelector('#schedule-hint');
+    if (schedule && hint) hint.textContent = `Available ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].filter((_, day) => schedule.days.includes(day)).join(', ') || 'no days'} · ${schedule.startTime}–${schedule.endTime}.`;
+    if (preferredTimeInput?.value) validateClinicPreferenceInput(preferredTimeInput);
+  });
   if (form) form.addEventListener('submit', async event => {
     event.preventDefault();
     if (!validateClinicPreferenceInput(preferredTimeInput)) { preferredTimeInput.reportValidity(); return; }
