@@ -1,25 +1,26 @@
 # CarePath hospital appointment app
 
-A small no-SQL prototype for coordinating hospital appointments. It follows the `backend/`, `Database/`, and `frontend/` folder layout from your AI Merchant Assistant example. Appointment and notification data is stored in a local JSON file.
+A MongoDB-backed prototype for coordinating hospital appointments. It follows the `backend/`, `Database/`, and `frontend/` folder layout from your AI Merchant Assistant example.
 
 ## Run locally
 
-1. Install Node.js if it is not already installed.
-2. From this folder, run `npm start`.
-3. Open [http://localhost:4000](http://localhost:4000).
-4. Choose a role and use its demo account:
+1. Install Node.js and make a MongoDB database available.
+2. Copy `.env.example` to `.env` and set `MONGODB_URI` to your MongoDB connection string.
+3. From this folder, run `npm start`.
+4. Open [http://localhost:4000](http://localhost:4000).
+5. Choose a role and use its demo account:
 
-| Role | Email | Password |
+| Role | Sign-in name/email | Password |
 | --- | --- | --- |
 | Patient | `patient@care.test` | `Patient123!` |
 | Receptionist | `reception@care.test` | `Reception123!` |
-| Cardiologist · Dr. Meera Iyer | `doctor@care.test` | `Doctor123!` |
-| Pediatrician · Dr. Arjun Nair | `arjun@care.test` | `Arjun123!` |
-| Dermatologist · Dr. Sana Kapoor | `sana@care.test` | `Sana123!` |
-| Orthopedist · Dr. Kabir Malhotra | `kabir@care.test` | `Kabir123!` |
-| Neurologist · Dr. Ananya Rao | `ananya@care.test` | `Ananya123!` |
+| Cardiologist · Dr. Meera Iyer | `Dr. Meera Iyer` | `Doctor123!` |
+| Pediatrician · Dr. Arjun Nair | `Dr. Arjun Nair` | `Arjun123!` |
+| Dermatologist · Dr. Sana Kapoor | `Dr. Sana Kapoor` | `Sana123!` |
+| Orthopedist · Dr. Kabir Malhotra | `Dr. Kabir Malhotra` | `Kabir123!` |
+| Neurologist · Dr. Ananya Rao | `Dr. Ananya Rao` | `Ananya123!` |
 
-Patients can also choose **Create a patient account** on the sign-in screen to register with their own email and password. Receptionist and doctor access remains limited to the supplied demo accounts.
+Patients can also choose **Create a patient account** on the sign-in screen to register with their own email and password. Doctors sign in with their registered name and password. Receptionists can add doctors from their dashboard by entering the doctor's name, specialty, and a password to share with them; doctor self-registration is not available.
 
 ## Included flow
 
@@ -35,6 +36,10 @@ Patients can also choose **Create a patient account** on the sign-in screen to r
 
 Patients can write a short summary or choose **Create AI draft**. Clicking that button sends the note to OpenRouter for processing; review and approve the draft before sharing it with the doctor. To enable AI drafts, add an OpenRouter API key to `.env`. API use may incur charges.
 
+## MongoDB storage
+
+Accounts, appointments, schedules, notifications, and sessions are stored in MongoDB collections. The application does not read or write `Database/data.json`. Demo accounts and default schedules are created in MongoDB when the app starts. Existing records that exist only in a JSON file are not imported automatically.
+
 ## Prototype limits
 
-This is a local demonstration, not a production-ready medical system. It has demo receptionist and doctor accounts; patients can create their own accounts. Sign-in sessions are stored as hashed, expiring records in the local JSON file, so refreshing the page or restarting the local server keeps you signed in for up to eight hours. The JSON file is not designed for simultaneous writes, multiple clinics, deployment, or real patient records. Doctor availability supports weekly open/closed days, configurable clinic hours, and 30-minute slots. Use fictional data only.
+This is a local demonstration, not a production-ready medical system. It has demo receptionist and doctor accounts; patients can create their own accounts. Sign-in sessions are stored as hashed, expiring records in MongoDB and remain available for up to eight hours. Doctor availability supports weekly open/closed days, configurable clinic hours, and 30-minute slots. Use fictional data only.

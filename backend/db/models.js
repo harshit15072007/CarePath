@@ -1,0 +1,63 @@
+const mongoose = require('mongoose');
+
+const { Schema } = mongoose;
+
+const userSchema = new Schema({
+  _id: { type: String, required: true },
+  name: { type: String, required: true },
+  email: { type: String, required: true, unique: true, lowercase: true, index: true },
+  role: { type: String, enum: ['patient', 'receptionist', 'doctor'], required: true, index: true },
+  specialty: String,
+  salt: String,
+  passwordHash: { type: String, required: true }
+}, { versionKey: false });
+
+const appointmentSchema = new Schema({
+  _id: { type: String, required: true },
+  patientId: { type: String, required: true, index: true },
+  patientName: { type: String, required: true },
+  doctorId: { type: String, required: true, index: true },
+  doctorName: { type: String, required: true },
+  specialty: String,
+  originalMessage: String,
+  summary: String,
+  preferredTime: String,
+  scheduledAt: String,
+  status: { type: String, required: true, index: true },
+  createdAt: String,
+  visitStatus: String,
+  visitType: String,
+  followUpOf: String,
+  delayMinutes: Number,
+  delayUpdatedAt: String
+}, { strict: false, versionKey: false });
+
+const scheduleSchema = new Schema({
+  _id: { type: String, required: true },
+  days: { type: [Number], default: [1, 2, 3, 4, 5] },
+  startTime: { type: String, default: '09:00' },
+  endTime: { type: String, default: '17:00' }
+}, { versionKey: false });
+
+const notificationSchema = new Schema({
+  _id: { type: String, required: true },
+  userId: { type: String, required: true, index: true },
+  message: { type: String, required: true },
+  appointmentId: String,
+  createdAt: { type: String, required: true, index: true },
+  read: { type: Boolean, default: false }
+}, { versionKey: false });
+
+const sessionSchema = new Schema({
+  _id: { type: String, required: true },
+  userId: { type: String, required: true, index: true },
+  expiresAt: { type: Date, required: true, expires: 0 }
+}, { versionKey: false });
+
+module.exports = {
+  User: mongoose.models.CarePathUser || mongoose.model('CarePathUser', userSchema),
+  Appointment: mongoose.models.CarePathAppointment || mongoose.model('CarePathAppointment', appointmentSchema),
+  DoctorSchedule: mongoose.models.CarePathDoctorSchedule || mongoose.model('CarePathDoctorSchedule', scheduleSchema),
+  Notification: mongoose.models.CarePathNotification || mongoose.model('CarePathNotification', notificationSchema),
+  Session: mongoose.models.CarePathSession || mongoose.model('CarePathSession', sessionSchema)
+};
