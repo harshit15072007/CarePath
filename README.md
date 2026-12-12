@@ -5,22 +5,22 @@ A MongoDB-backed prototype for coordinating hospital appointments. It follows th
 ## Run locally
 
 1. Install Node.js and make a MongoDB database available.
-2. Copy `.env.example` to `.env` and set `MONGODB_URI` to your MongoDB connection string.
+2. Set `MONGODB_URI` in your existing `.env` file.
 3. From this folder, run `npm start`.
 4. Open [http://localhost:4000](http://localhost:4000).
-5. Choose a role and use its demo account:
+5. Choose a role and sign in. Patient and doctor demo accounts are available:
 
 | Role | Sign-in name/email | Password |
 | --- | --- | --- |
 | Patient | `patient@care.test` | `Patient123!` |
 | Receptionist | `reception@care.test` | `Reception123!` |
 | Cardiologist · Dr. Meera Iyer | `Dr. Meera Iyer` | `Doctor123!` |
-| Pediatrician · Dr. Arjun Nair | `Dr. Arjun Nair` | `Arjun123!` |
-| Dermatologist · Dr. Sana Kapoor | `Dr. Sana Kapoor` | `Sana123!` |
-| Orthopedist · Dr. Kabir Malhotra | `Dr. Kabir Malhotra` | `Kabir123!` |
-| Neurologist · Dr. Ananya Rao | `Dr. Ananya Rao` | `Ananya123!` |
+| Pediatrician · Dr. Arjun Nair | `Dr. Arjun Nair` | `Doctor123!` |
+| Dermatologist · Dr. Sana Kapoor | `Dr. Sana Kapoor` | `Doctor123!` |
+| Orthopedist · Dr. Kabir Malhotra | `Dr. Kabir Malhotra` | `Doctor123!` |
+| Neurologist · Dr. Ananya Rao | `Dr. Ananya Rao` | `Doctor123!` |
 
-Patients can also choose **Create a patient account** on the sign-in screen to register with their own email and password. Doctors sign in with their registered name and password. Receptionists can add doctors from their dashboard by entering the doctor's name, specialty, and a password to share with them; doctor self-registration is not available.
+Patients can create an account with their own email and password. A clinic owner chooses **Set up a clinic**, creates the clinic and owner account, and then signs in using the Owner role. The owner can add doctors and create receptionist accounts for that clinic. Doctors sign in with their registered name and password; receptionists use their email and password. Local demo credentials auto-fill on localhost when `CAREPATH_DEMO_CREDENTIALS=true`; demo staff accounts are disabled in production.
 
 ## Included flow
 
@@ -31,6 +31,8 @@ Patients can also choose **Create a patient account** on the sign-in screen to r
 - The patient and doctor see appointment updates in their own accounts.
 - Doctors can review the original note and patient-approved summary before the visit. Receptionists receive scheduling details without the health notes.
 - Sign-in is role-specific and the server checks the role on each protected action.
+- The first sign-in screen separates patient access from clinic-team access; owners, receptionists, and doctors choose their role inside the clinic section.
+- Clinics, owners, staff, doctor schedules, appointments, and reception notifications are scoped to their clinic.
 
 ## Patient summaries
 
@@ -38,8 +40,8 @@ Patients can write a short summary or choose **Create AI draft**. Clicking that 
 
 ## MongoDB storage
 
-Accounts, appointments, schedules, notifications, and sessions are stored in MongoDB collections. The application does not read or write `Database/data.json`. Demo accounts and default schedules are created in MongoDB when the app starts. Existing records that exist only in a JSON file are not imported automatically.
+Clinics, accounts, appointments, schedules, notifications, and sessions are stored in MongoDB collections. The application does not read or write `Database/data.json`. Local development seeds demo patient and doctor accounts. The receptionist demo account is enabled only when local demo autofill is configured; all seeded accounts are disabled when `NODE_ENV=production`. Existing records that exist only in a JSON file are not imported automatically.
 
 ## Prototype limits
 
-This is a local demonstration, not a production-ready medical system. It has demo receptionist and doctor accounts; patients can create their own accounts. Sign-in sessions are stored as hashed, expiring records in MongoDB and remain available for up to eight hours. Doctor availability supports weekly open/closed days, configurable clinic hours, and 30-minute slots. Use fictional data only.
+This is a local demonstration, not a production-ready medical system. Clinic owners create their own account and clinic, then create staff accounts. Owner sign-up is open and does not yet verify email addresses; production deployment should add email verification and operational controls before relying on newly created clinics. Sign-in sessions are stored as hashed, expiring records in MongoDB and remain available for up to eight hours. Doctor availability supports weekly open/closed days, configurable clinic hours, and 30-minute slots. Use fictional data only.

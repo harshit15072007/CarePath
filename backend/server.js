@@ -2,25 +2,34 @@ const express = require('express');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const connectDB = require('./db/db');
-const { User, Appointment, DoctorSchedule, Notification, Session } = require('./db/models');
+const { User, Appointment, DoctorSchedule, Notification, Session, Clinic } = require('./db/models');
 
 const ROOT = path.join(__dirname, '..');
 const FRONTEND = path.join(ROOT, 'frontend');
 const PORT = Number(process.env.PORT || 4000);
+const DEMO_CLINIC_ID = 'clinic-demo';
 
 const demoUsers = [
   { id: 'p1', name: 'Aarav Sharma', role: 'patient', email: 'patient@care.test', password: 'Patient123!' },
   { id: 'r1', name: 'Riya Kapoor', role: 'receptionist', email: 'reception@care.test', password: 'Reception123!' },
   { id: 'd1', name: 'Dr. Meera Iyer', specialty: 'Cardiologist', role: 'doctor', email: 'doctor@care.test', password: 'Doctor123!' },
-  { id: 'd2', name: 'Dr. Arjun Nair', specialty: 'Pediatrician', role: 'doctor', email: 'arjun@care.test', password: 'Arjun123!' },
-  { id: 'd3', name: 'Dr. Sana Kapoor', specialty: 'Dermatologist', role: 'doctor', email: 'sana@care.test', password: 'Sana123!' },
-  { id: 'd4', name: 'Dr. Kabir Malhotra', specialty: 'Orthopedist', role: 'doctor', email: 'kabir@care.test', password: 'Kabir123!' },
-  { id: 'd5', name: 'Dr. Ananya Rao', specialty: 'Neurologist', role: 'doctor', email: 'ananya@care.test', password: 'Ananya123!' }
+  { id: 'd2', name: 'Dr. Arjun Nair', specialty: 'Pediatrician', role: 'doctor', email: 'arjun@care.test', password: 'Doctor123!' },
+  { id: 'd3', name: 'Dr. Sana Kapoor', specialty: 'Dermatologist', role: 'doctor', email: 'sana@care.test', password: 'Doctor123!' },
+  { id: 'd4', name: 'Dr. Kabir Malhotra', specialty: 'Orthopedist', role: 'doctor', email: 'kabir@care.test', password: 'Doctor123!' },
+  { id: 'd5', name: 'Dr. Ananya Rao', specialty: 'Neurologist', role: 'doctor', email: 'ananya@care.test', password: 'Doctor123!' }
 ].map(({ password, ...user }) => ({
   ...user,
   salt: crypto.randomBytes(16).toString('hex'),
   passwordHash: crypto.scryptSync(password, user.id, 64).toString('hex')
 }));
+const demoCredentials = [
+  { id: 'r1', email: 'reception@care.test', password: 'Reception123!' },
+  { id: 'd1', name: 'Dr. Meera Iyer', password: 'Doctor123!' },
+  { id: 'd2', name: 'Dr. Arjun Nair', password: 'Doctor123!' },
+  { id: 'd3', name: 'Dr. Sana Kapoor', password: 'Doctor123!' },
+  { id: 'd4', name: 'Dr. Kabir Malhotra', password: 'Doctor123!' },
+  { id: 'd5', name: 'Dr. Ananya Rao', password: 'Doctor123!' }
+];
 
 const defaultSchedules = {
   d1: { days: [1, 2, 3, 4, 5], startTime: '09:00', endTime: '17:00' },
@@ -77,11 +86,31 @@ async function validateScheduleSlot(value, appointmentId, doctorId, schedules) {
 async function addNotice(userId, message, appointmentId) {
   await Notification.create({ _id: crypto.randomUUID(), userId, message, appointmentId, createdAt: new Date().toISOString(), read: false });
 }
+async function addReceptionNotice(clinicId, message, appointmentId) {
+  const staff = await User.find({ clinicId, role: { $in: ['owner', 'receptionist'] }, active: { $ne: false } }).select('_id').lean();
+  await Promise.all(staff.map(user => addNotice(user._id, message, appointmentId)));
+}
 
 async function ensureDemoData() {
+  if (process.env.NODE_ENV === 'production') {
+    await User.updateMany({ _id: { $in: demoUsers.map(user => user.id) } }, { $set: { active: false } });
+    return;
+  }
+  await Clinic.updateOne({ _id: DEMO_CLINIC_ID }, { $setOnInsert: { _id: DEMO_CLINIC_ID, name: 'CarePath Demo Clinic', ownerId: 'system', createdAt: new Date().toISOString() } }, { upsert: true });
   for (const demoUser of demoUsers) {
     let user = await User.findById(demoUser.id);
-    if (!user) user = await User.create({ ...demoUser, _id: demoUser.id });
+    if (!user) user = await User.create({ ...demoUser, _id: demoUser.id, clinicId: DEMO_CLINIC_ID, active: demoUser.id !== 'r1' || process.env.CAREPATH_DEMO_CREDENTIALS === 'true' });
+    else {
+      user.clinicId = user.clinicId || DEMO_CLINIC_ID;
+      if (user._id === 'r1') user.active = process.env.CAREPATH_DEMO_CREDENTIALS === 'true';
+      await user.save();
+    }
+    if (demoUser.role === 'doctor' && process.env.CAREPATH_DEMO_CREDENTIALS === 'true') {
+      const salt = crypto.randomBytes(16).toString('hex');
+      user.salt = salt;
+      user.passwordHash = crypto.scryptSync('Doctor123!', salt, 64).toString('hex');
+      await user.save();
+    }
     const oldSpecialties = ['Cardiology', 'Pediatrics', 'Dermatology', 'Orthopedics', 'Neurology'];
     if (demoUser.specialty && (!user.specialty || oldSpecialties.includes(user.specialty))) {
       user.specialty = demoUser.specialty;
@@ -91,6 +120,7 @@ async function ensureDemoData() {
   for (const doctor of demoUsers.filter(user => user.role === 'doctor')) {
     await DoctorSchedule.updateOne({ _id: doctor.id }, { $setOnInsert: { _id: doctor.id, ...defaultSchedules[doctor.id] } }, { upsert: true });
   }
+  await Appointment.updateMany({ clinicId: { $exists: false } }, { $set: { clinicId: DEMO_CLINIC_ID } });
 }
 
 async function authenticated(req, res, roles) {
@@ -102,6 +132,8 @@ async function authenticated(req, res, roles) {
   if (!session) { send(res, 401, { error: 'Please sign in again.' }); return null; }
   const user = await User.findById(session.userId).lean();
   if (!user) { send(res, 401, { error: 'Please sign in again.' }); return null; }
+  if (user.active === false) { send(res, 401, { error: 'This account has been disabled. Contact your clinic owner.' }); return null; }
+  if (user.role !== 'patient' && !user.clinicId) { send(res, 403, { error: 'This staff account is not linked to a clinic.' }); return null; }
   if (roles && !roles.includes(user.role)) { send(res, 403, { error: 'This account does not have access to that action.' }); return null; }
   return safeUser(user);
 }
@@ -117,7 +149,7 @@ app.post('/api/login', async (req, res, next) => {
     const identityFilter = role === 'doctor'
       ? { name: new RegExp(`^(?:dr\\.?\\s*)?${identity.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i') }
       : { email: identity };
-    const user = identity.length <= 254 ? await User.findOne({ ...identityFilter, role }).lean() : null;
+    const user = identity.length <= 254 ? await User.findOne({ ...identityFilter, role, active: { $ne: false } }).lean() : null;
     const password = String(req.body.password || '');
     const expectedHash = user && Buffer.from(user.passwordHash, 'hex');
     const attempt = user && crypto.scryptSync(password, user.salt || user._id, 64);
@@ -129,6 +161,59 @@ app.post('/api/login', async (req, res, next) => {
     setSessionCookie(res, token);
     return send(res, 200, { user: safeUser(user) });
   } catch (error) { return next(error); }
+});
+
+app.get('/api/demo-login-credentials', async (req, res, next) => {
+  try {
+    const localAddresses = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+    if (process.env.NODE_ENV === 'production' || process.env.CAREPATH_DEMO_CREDENTIALS !== 'true' || !localAddresses.has(req.socket.remoteAddress)) {
+      return send(res, 404, { error: 'Not found.' });
+    }
+    const role = String(req.query.role || '');
+    if (role === 'owner') {
+      const email = String(process.env.CAREPATH_DEMO_OWNER_EMAIL || '').trim().toLowerCase();
+      const password = String(process.env.CAREPATH_DEMO_OWNER_PASSWORD || '');
+      if (email && password && await User.exists({ email, role: 'owner', active: { $ne: false } })) return send(res, 200, { email, password });
+      return send(res, 404, { error: 'Not found.' });
+    }
+    if (role === 'receptionist') {
+      const credentials = demoCredentials.find(item => item.id === 'r1');
+      if (await User.exists({ _id: 'r1', role, active: true })) return send(res, 200, { email: credentials.email, password: credentials.password });
+      return send(res, 404, { error: 'Not found.' });
+    }
+    if (role === 'doctor') {
+      const requestedName = String(req.query.name || '').trim().replace(/^dr\.?\s*/i, '');
+      const credentials = demoCredentials.find(item => item.id.startsWith('d') && item.name.replace(/^dr\.?\s*/i, '').toLowerCase() === requestedName.toLowerCase());
+      if (credentials && await User.exists({ _id: credentials.id, role, active: { $ne: false } })) return send(res, 200, { password: credentials.password });
+    }
+    return send(res, 404, { error: 'Not found.' });
+  } catch (error) { return next(error); }
+});
+
+app.post('/api/clinic/register', async (req, res, next) => {
+  try {
+    const name = String(req.body.name || '').trim();
+    const clinicName = String(req.body.clinicName || '').trim();
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const password = String(req.body.password || '');
+    if (name.length < 2 || name.length > 100) return send(res, 400, { error: 'Enter your name (2–100 characters).' });
+    if (clinicName.length < 2 || clinicName.length > 120) return send(res, 400, { error: 'Enter the clinic name (2–120 characters).' });
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res, 400, { error: 'Enter a valid email address.' });
+    if (password.length < 8 || password.length > 128) return send(res, 400, { error: 'Choose a password between 8 and 128 characters.' });
+    if (await User.exists({ email })) return send(res, 409, { error: 'An account with this email already exists. Sign in instead.' });
+    const id = crypto.randomUUID();
+    const clinicId = crypto.randomUUID();
+    const salt = crypto.randomBytes(16).toString('hex');
+    const user = await User.create({ _id: id, name, email, role: 'owner', clinicId, salt, passwordHash: crypto.scryptSync(password, salt, 64).toString('hex') });
+    const clinic = await Clinic.create({ _id: clinicId, name: clinicName, ownerId: id, createdAt: new Date().toISOString() });
+    const token = crypto.randomBytes(32).toString('hex');
+    await Session.create({ _id: sessionKey(token), userId: id, expiresAt: new Date(Date.now() + 8 * 60 * 60 * 1000) });
+    setSessionCookie(res, token);
+    return send(res, 201, { user: safeUser(user.toObject()), clinic: plainDocument(clinic) });
+  } catch (error) {
+    if (error.code === 11000) return send(res, 409, { error: 'An account with this email already exists. Sign in instead.' });
+    return next(error);
+  }
 });
 
 app.post('/api/register', async (req, res, next) => {
@@ -155,7 +240,7 @@ app.post('/api/register', async (req, res, next) => {
 
 app.post('/api/doctors', async (req, res, next) => {
   try {
-    const receptionist = await authenticated(req, res, ['receptionist']); if (!receptionist) return;
+    const owner = await authenticated(req, res, ['owner']); if (!owner) return;
     const name = String(req.body.name || '').trim();
     const specialty = String(req.body.specialty || '').trim();
     const password = String(req.body.password || '');
@@ -167,13 +252,33 @@ app.post('/api/doctors', async (req, res, next) => {
     const id = crypto.randomUUID();
     const salt = crypto.randomBytes(16).toString('hex');
     const user = await User.create({
-      _id: id, name, specialty, role: 'doctor', email: `doctor-${id}@carepath.invalid`, salt,
+      _id: id, name, specialty, role: 'doctor', clinicId: owner.clinicId, email: `doctor-${id}@carepath.invalid`, salt,
       passwordHash: crypto.scryptSync(password, salt, 64).toString('hex')
     });
     await DoctorSchedule.create({ _id: id, ...defaultSchedules.d1 });
     return send(res, 201, { doctor: safeUser(user.toObject()) });
   } catch (error) {
     if (error.code === 11000) return send(res, 409, { error: 'A doctor account with those details already exists.' });
+    return next(error);
+  }
+});
+
+app.post('/api/receptionists', async (req, res, next) => {
+  try {
+    const owner = await authenticated(req, res, ['owner']); if (!owner) return;
+    const name = String(req.body.name || '').trim();
+    const email = String(req.body.email || '').trim().toLowerCase();
+    const password = String(req.body.password || '');
+    if (name.length < 2 || name.length > 100) return send(res, 400, { error: 'Enter the receptionist’s full name (2–100 characters).' });
+    if (email.length > 254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return send(res, 400, { error: 'Enter a valid email address.' });
+    if (password.length < 8 || password.length > 128) return send(res, 400, { error: 'Set a password between 8 and 128 characters.' });
+    if (await User.exists({ email })) return send(res, 409, { error: 'An account with this email already exists.' });
+    const id = crypto.randomUUID();
+    const salt = crypto.randomBytes(16).toString('hex');
+    const user = await User.create({ _id: id, name, email, role: 'receptionist', clinicId: owner.clinicId, salt, passwordHash: crypto.scryptSync(password, salt, 64).toString('hex') });
+    return send(res, 201, { user: safeUser(user.toObject()) });
+  } catch (error) {
+    if (error.code === 11000) return send(res, 409, { error: 'An account with this email already exists.' });
     return next(error);
   }
 });
@@ -227,40 +332,45 @@ app.get('/api/me', async (req, res, next) => {
 
 app.get('/api/dashboard', async (req, res, next) => {
   try {
-    const user = await authenticated(req, res, ['patient', 'receptionist', 'doctor']); if (!user) return;
-    const filter = user.role === 'patient' ? { patientId: user.id } : user.role === 'doctor' ? { doctorId: user.id } : {};
-    const [appointmentDocs, notifications, doctors, schedulesList] = await Promise.all([
+    const user = await authenticated(req, res, ['patient', 'owner', 'receptionist', 'doctor']); if (!user) return;
+    const filter = user.role === 'patient' ? { patientId: user.id } : user.role === 'doctor' ? { doctorId: user.id } : { clinicId: user.clinicId };
+    const doctorFilter = user.role === 'patient' ? { role: 'doctor', active: { $ne: false } } : { role: 'doctor', clinicId: user.clinicId, active: { $ne: false } };
+    const [appointmentDocs, notifications, doctors, schedulesList, clinic, clinicsList] = await Promise.all([
       Appointment.find(filter).sort({ createdAt: -1 }).lean(),
       Notification.find({ userId: user.id }).sort({ createdAt: -1 }).lean(),
-      User.find({ role: 'doctor' }).sort({ name: 1 }).lean(),
-      DoctorSchedule.find({}).lean()
+      User.find(doctorFilter).sort({ name: 1 }).lean(),
+      DoctorSchedule.find(user.role === 'patient' ? {} : { _id: { $in: await User.find(doctorFilter).distinct('_id') } }).lean(),
+      user.clinicId ? Clinic.findById(user.clinicId).lean() : null,
+      user.role === 'patient' ? Clinic.find({}).lean() : []
     ]);
+    const clinicNames = new Map(clinicsList.map(item => [item._id, item.name]));
     const appointments = appointmentDocs.map(item => {
       const value = plainDocument(item);
-      if (user.role === 'receptionist') { delete value.originalMessage; delete value.summary; }
+      if (user.role === 'receptionist' || user.role === 'owner') { delete value.originalMessage; delete value.summary; }
       return value;
     });
     return send(res, 200, {
       appointments,
       notifications: notifications.map(plainDocument),
-      doctors: doctors.map(safeUser),
-      schedules: Object.fromEntries(schedulesList.map(item => [item._id, { days: item.days, startTime: item.startTime, endTime: item.endTime }]))
+      doctors: doctors.map(doctor => ({ ...safeUser(doctor), clinicName: clinicNames.get(doctor.clinicId) || (clinic?._id === doctor.clinicId ? clinic.name : '') })),
+      schedules: Object.fromEntries(schedulesList.map(item => [item._id, { days: item.days, startTime: item.startTime, endTime: item.endTime }])),
+      clinic: clinic ? plainDocument(clinic) : null
     });
   } catch (error) { return next(error); }
 });
 
 app.post('/api/schedules', async (req, res, next) => {
   try {
-    const user = await authenticated(req, res, ['receptionist']); if (!user) return;
+    const user = await authenticated(req, res, ['receptionist', 'owner']); if (!user) return;
     const doctorId = String(req.body.doctorId || '');
-    const doctor = await User.findOne({ _id: doctorId, role: 'doctor' }).lean();
+    const doctor = await User.findOne({ _id: doctorId, role: 'doctor', clinicId: user.clinicId }).lean();
     const days = [...new Set((Array.isArray(req.body.days) ? req.body.days : []).map(Number))].sort((a, b) => a - b);
     const startTime = String(req.body.startTime || '');
     const endTime = String(req.body.endTime || '');
     if (!doctor) return send(res, 400, { error: 'Choose a valid doctor.' });
     if (days.some(day => !Number.isInteger(day) || day < 0 || day > 6)) return send(res, 400, { error: 'Choose valid days of the week.' });
     if (!/^([01]\d|2[0-3]):(00|30)$/.test(startTime) || !/^([01]\d|2[0-3]):(00|30)$/.test(endTime) || timeMinutes(endTime) - timeMinutes(startTime) < 30) return send(res, 400, { error: 'Choose clinic hours in 30-minute increments, with at least one appointment slot.' });
-    const bookings = await Appointment.find({ doctorId, scheduledAt: { $exists: true, $nin: ['', null] }, status: { $in: ['confirmed', 'rescheduled'] } }).select('scheduledAt').lean();
+    const bookings = await Appointment.find({ clinicId: user.clinicId, doctorId, scheduledAt: { $exists: true, $nin: ['', null] }, status: { $in: ['confirmed', 'rescheduled'] } }).select('scheduledAt').lean();
     if (bookings.some(item => !days.includes(new Date(item.scheduledAt).getDay()))) return send(res, 409, { error: 'A booked appointment falls on a day you are closing. Reschedule it first.' });
     if (bookings.some(item => {
       const date = new Date(item.scheduledAt); const minutes = date.getHours() * 60 + date.getMinutes();
@@ -278,7 +388,7 @@ app.post('/api/appointments', async (req, res, next) => {
     const preferredTime = String(req.body.preferredTime || '').trim();
     const originalMessage = String(req.body.originalMessage || '').trim();
     const summary = String(req.body.approvedSummary || '').trim();
-    const doctor = await User.findOne({ _id: String(req.body.doctorId || ''), role: 'doctor' }).lean();
+    const doctor = await User.findOne({ _id: String(req.body.doctorId || ''), role: 'doctor', active: { $ne: false } }).lean();
     if (!patientName || patientName.length > 100) return send(res, 400, { error: 'Enter the patient’s full name (up to 100 characters).' });
     if (!preferredTime || !Number.isFinite(new Date(preferredTime).getTime()) || new Date(preferredTime).getTime() <= Date.now()) return send(res, 400, { error: 'Choose a valid future preferred date and time.' });
     if (!doctor) return send(res, 400, { error: 'Choose a doctor.' });
@@ -288,8 +398,8 @@ app.post('/api/appointments', async (req, res, next) => {
     if (!originalMessage || originalMessage.length > 1200) return send(res, 400, { error: 'Add your original message (up to 1,200 characters).' });
     if (!summary || summary.length > 500) return send(res, 400, { error: 'Add a summary of up to 500 characters.' });
     if (req.body.summaryApproved !== true) return send(res, 400, { error: 'Review and approve the summary before sending your request.' });
-    const appointment = await Appointment.create({ _id: crypto.randomUUID(), patientId: user.id, patientName, doctorId: doctor._id, doctorName: doctor.name, specialty: doctor.specialty, originalMessage, summary, preferredTime, scheduledAt: '', status: 'requested', createdAt: new Date().toISOString() });
-    await addNotice('r1', `${patientName} requested an appointment.`, appointment._id);
+    const appointment = await Appointment.create({ _id: crypto.randomUUID(), patientId: user.id, clinicId: doctor.clinicId, patientName, doctorId: doctor._id, doctorName: doctor.name, specialty: doctor.specialty, originalMessage, summary, preferredTime, scheduledAt: '', status: 'requested', createdAt: new Date().toISOString() });
+    await addReceptionNotice(doctor.clinicId, `${patientName} requested an appointment.`, appointment._id);
     return send(res, 201, { appointment: plainDocument(appointment) });
   } catch (error) { return next(error); }
 });
@@ -310,12 +420,12 @@ app.post('/api/appointments/:id/revisit', async (req, res, next) => {
     if (clinicTimeError) return send(res, 400, { error: clinicTimeError });
     if (update.length > 1200) return send(res, 400, { error: 'Keep the update under 1,200 characters.' });
     const appointment = await Appointment.create({
-      _id: crypto.randomUUID(), patientId: user.id, patientName: previous.patientName, doctorId: previous.doctorId,
+      _id: crypto.randomUUID(), patientId: user.id, clinicId: previous.clinicId, patientName: previous.patientName, doctorId: previous.doctorId,
       doctorName: previous.doctorName, specialty: previous.specialty, originalMessage: update ? `${previous.originalMessage}\n\nPatient update since last visit: ${update}` : previous.originalMessage,
       summary: previous.summary, preferredTime, scheduledAt: '', status: 'requested', createdAt: new Date().toISOString(), visitType: 'follow-up', followUpOf: previous._id
     });
     await Promise.all([
-      addNotice('r1', `${previous.patientName} requested a revisit with ${previous.doctorName}.`, appointment._id),
+      addReceptionNotice(previous.clinicId, `${previous.patientName} requested a revisit with ${previous.doctorName}.`, appointment._id),
       addNotice(previous.doctorId, `${previous.patientName} requested a revisit after their previous appointment.`, appointment._id)
     ]);
     return send(res, 201, { appointment: plainDocument(appointment) });
@@ -339,9 +449,9 @@ app.post('/api/appointments/:id/visit-status', async (req, res, next) => {
 
 async function saveAppointmentBooking(req, res, next, isReschedule) {
   try {
-    const user = await authenticated(req, res, ['receptionist']); if (!user) return;
+    const user = await authenticated(req, res, ['receptionist', 'owner']); if (!user) return;
     const appointment = await Appointment.findById(req.params.id);
-    if (!appointment) return send(res, 404, { error: 'Appointment not found.' });
+    if (!appointment || appointment.clinicId !== user.clinicId) return send(res, 404, { error: 'Appointment not found.' });
     if (!req.body.scheduledAt) return send(res, 400, { error: isReschedule ? 'Choose a new appointment time.' : 'Choose an appointment time.' });
     const scheduleDoc = await DoctorSchedule.findById(appointment.doctorId).lean();
     const schedules = new Map(scheduleDoc ? [[appointment.doctorId, scheduleDoc]] : []);
@@ -366,9 +476,9 @@ app.post('/api/appointments/:id/reschedule', (req, res, next) => saveAppointment
 
 app.post('/api/appointments/:id/delay', async (req, res, next) => {
   try {
-    const user = await authenticated(req, res, ['receptionist']); if (!user) return;
+    const user = await authenticated(req, res, ['receptionist', 'owner']); if (!user) return;
     const appointment = await Appointment.findById(req.params.id);
-    if (!appointment) return send(res, 404, { error: 'Appointment not found.' });
+    if (!appointment || appointment.clinicId !== user.clinicId) return send(res, 404, { error: 'Appointment not found.' });
     if (!appointment.scheduledAt || !['confirmed', 'rescheduled'].includes(appointment.status) || appointment.visitStatus === 'completed') return send(res, 400, { error: 'Only an active booked appointment can receive a delay update.' });
     const delayMinutes = Number(req.body.delayMinutes);
     const message = String(req.body.message || '').trim();
@@ -388,7 +498,7 @@ app.post('/api/appointments/:id/delay', async (req, res, next) => {
 
 app.post('/api/notifications/:id/read', async (req, res, next) => {
   try {
-    const user = await authenticated(req, res, ['patient', 'doctor', 'receptionist']); if (!user) return;
+    const user = await authenticated(req, res, ['patient', 'owner', 'doctor', 'receptionist']); if (!user) return;
     await Notification.updateOne({ _id: req.params.id, userId: user.id }, { $set: { read: true } });
     return send(res, 200, { ok: true });
   } catch (error) { return next(error); }
@@ -406,7 +516,7 @@ app.use((error, req, res, next) => {
 
 async function start() {
   await connectDB();
-  await Promise.all([User.init(), Appointment.init(), DoctorSchedule.init(), Notification.init(), Session.init()]);
+  await Promise.all([User.init(), Appointment.init(), DoctorSchedule.init(), Notification.init(), Session.init(), Clinic.init()]);
   await ensureDemoData();
   app.listen(PORT, () => console.log(`Server is running at http://localhost:${PORT}`));
 }

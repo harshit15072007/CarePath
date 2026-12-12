@@ -6,7 +6,9 @@ const userSchema = new Schema({
   _id: { type: String, required: true },
   name: { type: String, required: true },
   email: { type: String, required: true, unique: true, lowercase: true, index: true },
-  role: { type: String, enum: ['patient', 'receptionist', 'doctor'], required: true, index: true },
+  role: { type: String, enum: ['patient', 'owner', 'receptionist', 'doctor'], required: true, index: true },
+  clinicId: { type: String, index: true },
+  active: { type: Boolean, default: true },
   specialty: String,
   salt: String,
   passwordHash: { type: String, required: true }
@@ -17,6 +19,7 @@ const appointmentSchema = new Schema({
   patientId: { type: String, required: true, index: true },
   patientName: { type: String, required: true },
   doctorId: { type: String, required: true, index: true },
+  clinicId: { type: String, index: true },
   doctorName: { type: String, required: true },
   specialty: String,
   originalMessage: String,
@@ -54,10 +57,18 @@ const sessionSchema = new Schema({
   expiresAt: { type: Date, required: true, expires: 0 }
 }, { versionKey: false });
 
+const clinicSchema = new Schema({
+  _id: { type: String, required: true },
+  name: { type: String, required: true },
+  ownerId: { type: String, required: true, index: true },
+  createdAt: { type: String, required: true }
+}, { versionKey: false });
+
 module.exports = {
   User: mongoose.models.CarePathUser || mongoose.model('CarePathUser', userSchema),
   Appointment: mongoose.models.CarePathAppointment || mongoose.model('CarePathAppointment', appointmentSchema),
   DoctorSchedule: mongoose.models.CarePathDoctorSchedule || mongoose.model('CarePathDoctorSchedule', scheduleSchema),
   Notification: mongoose.models.CarePathNotification || mongoose.model('CarePathNotification', notificationSchema),
-  Session: mongoose.models.CarePathSession || mongoose.model('CarePathSession', sessionSchema)
+  Session: mongoose.models.CarePathSession || mongoose.model('CarePathSession', sessionSchema),
+  Clinic: mongoose.models.CarePathClinic || mongoose.model('CarePathClinic', clinicSchema)
 };
