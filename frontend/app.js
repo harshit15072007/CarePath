@@ -4,8 +4,9 @@ const demo = {
   patient: { email: 'patient@care.test', password: 'Patient123!' },
   owner: { email: 'clinic.owner@carepath.demo', password: '' },
   receptionist: { email: 'reception@care.test', password: 'Reception123!' },
-  doctor: { name: 'Dr. Meera Iyer', password: 'Doctor123!' }
+  doctor: { name: 'Dr. Meera Iyer', password: 'Doctor123!' },
 };
+const indianRegions = ['Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh', 'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jharkhand', 'Karnataka', 'Kerala', 'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram', 'Nagaland', 'Odisha', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal', 'Andaman and Nicobar Islands', 'Chandigarh', 'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Jammu and Kashmir', 'Ladakh', 'Lakshadweep', 'Puducherry'];
 let activeRole = 'patient';
 let authMode = 'choose';
 let dashboardData = { appointments: [], notifications: [], doctors: [], schedules: {} };
@@ -25,6 +26,14 @@ const fmtDate = value => value ? new Intl.DateTimeFormat(i18n.locale, { dateStyl
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const statusText = status => `<span class="status ${esc(status)}">${esc(i18n.translateText(status))}</span>`;
 function doctorSpecialty(doctorId, fallback = '') { return fallback || dashboardData.doctors.find(doctor => doctor.id === doctorId)?.specialty || 'Specialty not set'; }
+function readFileAsDataUrl(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result || ''));
+    reader.onerror = () => reject(new Error('Could not read the clinic certificate.'));
+    reader.readAsDataURL(file);
+  });
+}
 
 function bindLanguagePicker(selector) {
   const picker = document.querySelector(selector);
@@ -42,10 +51,11 @@ function renderLogin(message = '') {
   const loginMode = patientLogin || clinicLogin;
   const doctorLogin = clinicLogin && activeRole === 'doctor';
   const clinicRoles = ['owner', 'receptionist', 'doctor'];
+  const clinicVerificationFields = ownerRegistering ? `<div class="clinic-registration-section"><div class="icon-label">CLINIC REGISTRATION</div><p>We will review your clinic details and certificate against official records. We will contact you when the review is complete.</p><div class="clinic-registration-grid"><div class="field"><label for="facility-type">Facility type</label><select id="facility-type" name="facilityType" required><option value="">Select facility type</option>${['Clinic', 'Hospital', 'Diagnostic centre', 'Dental clinic', 'Day care centre', 'Other'].map(value => `<option>${value}</option>`).join('')}</select></div><div class="field"><label for="clinic-state">State or Union Territory</label><select id="clinic-state" name="state" required><option value="">Select state / UT</option>${indianRegions.map(value => `<option>${esc(value)}</option>`).join('')}</select></div><div class="field"><label for="clinic-district">District</label><input id="clinic-district" name="district" type="text" maxlength="100" required></div><div class="field full"><label for="clinic-address">Full clinic address</label><textarea id="clinic-address" name="address" maxlength="500" rows="2" required></textarea></div><div class="field"><label for="registration-type">Registration type</label><select id="registration-type" name="registrationType" required><option value="">Select registration type</option><option>Clinical Establishment — provisional</option><option>Clinical Establishment — permanent</option><option>State or local clinic registration</option><option>Other government registration</option></select></div><div class="field"><label for="registration-number">Certificate number</label><input id="registration-number" name="registrationNumber" type="text" maxlength="100" required></div><div class="field"><label for="issuing-authority">Issuing authority</label><input id="issuing-authority" name="issuingAuthority" type="text" maxlength="160" placeholder="e.g. District Registering Authority" required></div><div class="field"><label for="registration-expiry">Expiry date <span class="optional">If shown</span></label><input id="registration-expiry" name="registrationExpiry" type="date"></div><div class="field full"><label for="clinic-certificate">Clinic registration certificate (PDF, up to 5 MB)</label><input id="clinic-certificate" name="certificate" type="file" accept="application/pdf,.pdf" required></div></div><label class="clinic-review-consent"><input type="checkbox" name="aiConsent" value="true" required><span>I agree to have this certificate and the clinic details checked against official sources as part of the clinic registration review. CarePath makes the final decision.</span></label></div>` : '';
   const title = choosingAccess ? 'Welcome to CarePath' : registering ? 'Create your account' : ownerRegistering ? 'Set up your clinic' : patientLogin ? 'Patient sign in' : 'Clinic team sign in';
-  const subhead = choosingAccess ? 'Choose how you want to use CarePath.' : registering ? 'Create a patient account to request appointments.' : ownerRegistering ? 'Create the clinic owner account to invite your team.' : patientLogin ? 'Sign in to book and manage your care.' : 'Sign in to your clinic workspace.';
+  const subhead = choosingAccess ? 'Choose how you want to use CarePath.' : registering ? 'Create a patient account to request appointments.' : ownerRegistering ? 'Submit your clinic registration for review.' : patientLogin ? 'Sign in to book and manage your care.' : 'Sign in to your clinic workspace.';
   const accessChoices = choosingAccess ? `<div class="access-choice-list"><button type="button" class="access-choice-button" data-entry="patient"><span class="access-choice-icon" aria-hidden="true">♡</span><span><strong>Patient</strong><small>Book and manage your appointments</small></span><span class="access-choice-arrow" aria-hidden="true">→</span></button><button type="button" class="access-choice-button" data-entry="clinic"><span class="access-choice-icon" aria-hidden="true">＋</span><span><strong>Clinic staff</strong><small>Owner, receptionist, or doctor workspace</small></span><span class="access-choice-arrow" aria-hidden="true">→</span></button></div>` : '';
-  const authForm = choosingAccess ? '' : `<form id="login-form">${registering || ownerRegistering ? `<div class="field"><label for="name">${ownerRegistering ? 'Your full name' : 'Full name'}</label><input id="name" name="name" type="text" autocomplete="name" minlength="2" maxlength="100" required></div>` : doctorLogin ? `<div class="field"><label for="doctor-name">Doctor name</label><div class="doctor-name-control"><span aria-hidden="true">Dr.</span><input id="doctor-name" name="name" type="text" autocomplete="name" minlength="2" maxlength="100" required value="${esc(demo.doctor.name.replace(/^Dr\.\s*/i, ''))}"></div></div>` : ''}${ownerRegistering ? `<div class="field"><label for="clinic-name">Clinic name</label><input id="clinic-name" name="clinicName" type="text" minlength="2" maxlength="120" required></div>` : ''}${registering || ownerRegistering || patientLogin || !doctorLogin ? `<div class="field"><label for="email">Email address</label><input id="email" name="email" type="email" autocomplete="username" required ${registering || ownerRegistering ? '' : `value="${esc(demo[activeRole].email)}"`}></div>` : ''}<div class="field"><label for="password">Password</label><div class="password-control"><input id="password" name="password" type="password" autocomplete="${registering || ownerRegistering ? 'new-password' : 'current-password'}" minlength="${registering || ownerRegistering ? '8' : '1'}" maxlength="128" required ${loginMode ? `value="${esc(demo[activeRole].password)}"` : ''}><button type="button" class="password-toggle" id="password-toggle" aria-label="Show password" aria-pressed="false" title="Show password"><svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12C4.5 7.5 8 5 12 5c4 0 7.5 2.5 10 7-2.5 4.5-6 7-10 7-4 0-7.5-2.5-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button></div></div>${message ? `<div class="error" role="alert">${esc(message)}</div>` : ''}<button class="primary wide" type="submit">${registering ? 'Create patient account' : ownerRegistering ? 'Create clinic and owner account' : `Sign in as ${activeRole}`}</button></form>`;
+  const authForm = choosingAccess ? '' : `<form id="login-form">${registering || ownerRegistering ? `<div class="field"><label for="name">${ownerRegistering ? 'Your full name' : 'Full name'}</label><input id="name" name="name" type="text" autocomplete="name" minlength="2" maxlength="100" required></div>` : doctorLogin ? `<div class="field"><label for="doctor-name">Doctor name</label><div class="doctor-name-control"><span aria-hidden="true">Dr.</span><input id="doctor-name" name="name" type="text" autocomplete="name" minlength="2" maxlength="100" required value="${esc(demo.doctor.name.replace(/^Dr\.\s*/i, ''))}"></div></div>` : ''}${ownerRegistering ? `<div class="field"><label for="clinic-name">Clinic legal name</label><input id="clinic-name" name="clinicName" type="text" minlength="2" maxlength="120" required></div>${clinicVerificationFields}` : ''}${registering || ownerRegistering || patientLogin || !doctorLogin ? `<div class="field"><label for="email">Email address</label><input id="email" name="email" type="email" autocomplete="username" required ${registering || ownerRegistering ? '' : `value="${esc(demo[activeRole].email)}"`}></div>` : ''}<div class="field"><label for="password">Password</label><div class="password-control"><input id="password" name="password" type="password" autocomplete="${registering || ownerRegistering ? 'new-password' : 'current-password'}" minlength="${registering || ownerRegistering ? '8' : '1'}" maxlength="128" required ${loginMode ? `value="${esc(demo[activeRole].password)}"` : ''}><button type="button" class="password-toggle" id="password-toggle" aria-label="Show password" aria-pressed="false" title="Show password"><svg aria-hidden="true" viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12C4.5 7.5 8 5 12 5c4 0 7.5 2.5 10 7-2.5 4.5-6 7-10 7-4 0-7.5-2.5-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></button></div></div>${message ? `<div class="error" role="alert">${esc(message)}</div>` : ''}<button class="primary wide" type="submit">${registering ? 'Create patient account' : ownerRegistering ? 'Submit for review' : `Sign in as ${activeRole}`}</button></form>`;
   const footer = registering ? `<p class="auth-switch">Already have an account? <button type="button" class="quiet" id="auth-switch">Sign in</button></p>` : ownerRegistering ? `<p class="auth-switch">Already have an account? <button type="button" class="quiet" id="auth-switch">Clinic sign in</button></p>` : patientLogin ? `<p class="auth-switch">New to CarePath? <button type="button" class="quiet" id="auth-switch">Create an account</button></p>` : '';
   const clinicSetup = choosingAccess || clinicLogin ? `<button type="button" class="clinic-setup-top" id="clinic-switch">Opening a clinic? <strong>Set up</strong></button>` : '';
   const languagePicker = patientLogin || clinicLogin ? `<label class="login-language-top"><span class="sr-only">Preferred language</span><select id="preferred-language" aria-label="Preferred language"><option value="en">English</option><option value="hi">हिन्दी</option></select></label>` : '';
@@ -99,7 +109,16 @@ function renderLogin(message = '') {
     event.preventDefault(); const form = new FormData(event.currentTarget); const submit = event.currentTarget.querySelector('button[type=submit]'); submit.disabled = true;
     try {
       const result = ownerRegistering
-        ? await api('/api/clinic/register', { method: 'POST', body: JSON.stringify({ name: form.get('name'), clinicName: form.get('clinicName'), email: form.get('email'), password: form.get('password') }) })
+        ? await (async () => {
+          const certificate = form.get('certificate');
+          if (!(certificate instanceof File) || !certificate.size) throw new Error('Upload the clinic registration certificate PDF.');
+          if (certificate.size > 5 * 1024 * 1024) throw new Error('The certificate must be 5 MB or smaller.');
+          if (certificate.type !== 'application/pdf' && !certificate.name.toLowerCase().endsWith('.pdf')) throw new Error('Upload the certificate as a PDF.');
+          const registration = Object.fromEntries(['name', 'clinicName', 'email', 'password', 'facilityType', 'address', 'state', 'district', 'registrationType', 'registrationNumber', 'issuingAuthority', 'registrationExpiry', 'aiConsent'].map(key => [key, form.get(key)]));
+          registration.certificateData = await readFileAsDataUrl(certificate);
+          registration.certificateName = certificate.name;
+          return api('/api/clinic/register', { method: 'POST', body: JSON.stringify(registration) });
+        })()
         : registering
           ? await api('/api/register', { method: 'POST', body: JSON.stringify({ name: form.get('name'), email: form.get('email'), password: form.get('password') }) })
           : await api('/api/login', { method: 'POST', body: JSON.stringify({ role: activeRole, ...(activeRole === 'doctor' ? { name: form.get('name') } : { email: form.get('email') }), password: form.get('password') }) });
@@ -125,11 +144,62 @@ function visitStatusMarkup(status) {
 function notificationMarkup(n) {
   return `<div class="notice ${n.read ? 'read' : 'unread'}"><span class="notice-dot"></span><div class="notice-text">${esc(n.message)}<div class="notice-time">${esc(fmtDate(n.createdAt))}</div></div>${n.read ? '' : `<button class="mark-read" data-read="${esc(n.id)}">Mark read</button>`}</div>`;
 }
+function updateNotificationWidget(notifications) {
+  dashboardData.notifications = notifications || [];
+  const button = document.querySelector('#notification-button');
+  const popover = document.querySelector('#notification-popover');
+  if (!button || !popover) return;
+  const unread = dashboardData.notifications.filter(item => !item.read).length;
+  button.setAttribute('aria-label', `Notifications${unread ? `, ${unread} unread` : ''}`);
+  button.querySelector('.notification-badge')?.remove();
+  if (unread) button.insertAdjacentHTML('beforeend', `<span class="notification-badge">${unread > 9 ? '9+' : unread}</span>`);
+  popover.innerHTML = `<div class="popover-heading"><strong>Notifications</strong><span>${unread} unread</span></div>${dashboardData.notifications.length ? `<div class="notification-list">${dashboardData.notifications.map(notificationMarkup).join('')}</div>` : `<div class="notification-empty"><strong>You’re all caught up</strong><p>Appointment confirmations and updates from reception will appear here.</p></div>`}`;
+  i18n.apply(popover);
+  bindNotificationReadButtons(popover);
+}
+async function refreshNotificationWidget() {
+  if (!currentUser || document.hidden) return;
+  try { const result = await api('/api/notifications'); updateNotificationWidget(result.notifications); } catch {}
+}
+function bindNotificationReadButtons(container) {
+  container.querySelectorAll('[data-read]').forEach(button => button.addEventListener('click', async () => {
+    const wasOpen = !document.querySelector('#notification-popover')?.hidden;
+    button.disabled = true;
+    try {
+      await api(`/api/notifications/${button.dataset.read}/read`, { method: 'POST', body: '{}' });
+      await refreshNotificationWidget();
+      const menu = document.querySelector('#notification-popover');
+      const bell = document.querySelector('#notification-button');
+      if (wasOpen && menu && bell) { menu.hidden = false; bell.setAttribute('aria-expanded', 'true'); }
+    } catch { button.disabled = false; }
+  }));
+}
 function statsMarkup(role, appts) {
   const confirmed = appts.filter(a => a.status === 'confirmed' || a.status === 'rescheduled').length;
   const requested = appts.filter(a => a.status === 'requested').length;
-  const values = ['receptionist', 'owner'].includes(role) ? [['Total appointments', appts.length], ['Needs scheduling', requested], ['Booked or updated', confirmed]] : role === 'doctor' ? [['On your schedule', confirmed], ['Patient requests', requested], ['Patient summaries', appts.filter(a => a.summary).length]] : [['My appointments', appts.length], ['Confirmed visits', confirmed], ['Notifications', dashboardData.notifications.filter(n => !n.read).length]];
+  const team = dashboardData.staff || [];
+  const values = role === 'owner' ? [['Doctors', team.filter(person => person.role === 'doctor').length], ['Receptionists', team.filter(person => person.role === 'receptionist').length], ['Clinic appointments', appts.length]] : role === 'receptionist' ? [['Total appointments', appts.length], ['Needs scheduling', requested], ['Booked or updated', confirmed]] : role === 'doctor' ? [['On your schedule', confirmed], ['Patient requests', requested], ['Patient summaries', appts.filter(a => a.summary).length]] : [['My appointments', appts.length], ['Confirmed visits', confirmed], ['Notifications', dashboardData.notifications.filter(n => !n.read).length]];
   return `<div class="stats">${values.map(([label, value]) => `<div class="stat-card"><div class="stat-label">${label}</div><div class="stat-value">${value}</div></div>`).join('')}</div>`;
+}
+function ownerVerificationMarkup() {
+  const clinic = dashboardData.clinic || {};
+  const review = clinic.aiReview || {};
+  const decision = clinic.adminDecision || {};
+  const status = decision.status || clinic.verificationStatus || 'pending';
+  const statusLabel = { pending: 'Waiting for CarePath review', verified: 'Clinic verified', rejected: 'Not approved', needs_more_info: 'More information requested' }[status] || 'Waiting for review';
+  const checkLabel = { pending: 'Review in progress', verified: 'Approved', rejected: 'Not approved', needs_more_info: 'More information requested' }[status] || 'Review in progress';
+  const findings = status === 'verified' ? [] : Array.isArray(review.findings) ? review.findings : [];
+  const sources = status === 'verified' ? [] : Array.isArray(review.sources) ? review.sources : [];
+  const summary = status === 'verified' ? 'Your clinic registration has been approved.' : review.summary || 'Your clinic details are queued for review.';
+  return `<section class="panel clinic-review-panel"><div class="panel-top"><div><div class="icon-label">CLINIC VERIFICATION</div><h2>${esc(statusLabel)}</h2></div><span class="status ${status === 'verified' ? 'confirmed' : status === 'rejected' ? 'requested' : 'pending'}">${esc(checkLabel)}</span></div><p>${esc(summary)}</p>${findings.length ? `<ul class="clinic-review-findings">${findings.map(item => `<li>${esc(item)}</li>`).join('')}</ul>` : ''}${sources.length ? `<div class="clinic-review-sources"><strong>Official sources checked</strong>${sources.map(source => `<a href="${esc(source.url)}" target="_blank" rel="noopener noreferrer">${esc(source.title)}</a>`).join('')}</div>` : ''}${decision.notes ? `<div class="summary-box"><strong>CarePath note</strong><br>${esc(decision.notes)}</div>` : ''}</section>`;
+}
+function ownerTeamMarkup() {
+  const staff = dashboardData.staff || [];
+  const doctors = staff.filter(person => person.role === 'doctor');
+  const receptionists = staff.filter(person => person.role === 'receptionist');
+  const doctorCards = doctors.length ? doctors.map(person => `<article class="owner-staff-card"><div class="owner-staff-avatar" aria-hidden="true">${esc(person.name.replace(/^dr\.?\s*/i, '').split(/\s+/).map(part => part[0] || '').slice(0, 2).join('').toUpperCase())}</div><div class="owner-staff-info"><strong>${esc(person.name)}</strong><span>${esc(person.specialty || 'Specialty not set')}</span></div><button type="button" class="staff-remove-button" data-remove-staff="${esc(person.id)}" data-staff-name="${esc(person.name)}" data-staff-role="doctor">Remove</button></article>`).join('') : `<div class="owner-team-empty">No doctors have been added yet.</div>`;
+  const receptionistCards = receptionists.length ? receptionists.map(person => `<article class="owner-staff-card"><div class="owner-staff-avatar receptionist-avatar" aria-hidden="true">${esc(person.name.split(/\s+/).map(part => part[0] || '').slice(0, 2).join('').toUpperCase())}</div><div class="owner-staff-info"><strong>${esc(person.name)}</strong><span>${esc(person.email)}</span></div><button type="button" class="staff-remove-button" data-remove-staff="${esc(person.id)}" data-staff-name="${esc(person.name)}" data-staff-role="receptionist">Remove</button></article>`).join('') : `<div class="owner-team-empty">No receptionists have been added yet.</div>`;
+  return `<section class="panel owner-team-panel"><div class="panel-top"><div><div class="icon-label">CLINIC MANAGEMENT</div><h2>Your clinic team</h2><p class="panel-note">Manage the people who provide and coordinate care at ${esc(dashboardData.clinic?.name || 'your clinic')}.</p></div><div class="clinic-admin-buttons">${receptionistAddDoctorMarkup()}${addReceptionistButtonMarkup()}</div></div><div class="owner-team-grid"><section class="owner-team-group"><div class="owner-team-heading"><h3>Doctors</h3><span>${doctors.length}</span></div>${doctorCards}</section><section class="owner-team-group"><div class="owner-team-heading"><h3>Receptionists</h3><span>${receptionists.length}</span></div>${receptionistCards}</section></div></section>`;
 }
 function patientOverviewMarkup(appts) {
   const now = new Date();
@@ -156,7 +226,7 @@ function slotsPastCount(day, startTime, endTime) {
 function timeToMinutes(value) { const [hours, minutes] = String(value || '09:00').split(':').map(Number); return hours * 60 + minutes; }
 function receptionistScheduleMarkup(appts) {
   const doctor = dashboardData.doctors.find(item => item.id === timetableDoctorId) || dashboardData.doctors[0];
-  if (!doctor) return `<section class="panel schedule-panel"><div class="panel-top"><div><div class="icon-label">DOCTOR TIMETABLE</div><h2>No doctors added yet</h2></div>${currentUser.role === 'owner' ? `<div class="clinic-admin-buttons">${receptionistAddDoctorMarkup()}${addReceptionistButtonMarkup()}</div>` : ''}</div><div class="empty-state"><strong>Add your first doctor to get started</strong>Once a doctor is added, their independent timetable will appear here.</div></section>`;
+  if (!doctor) return `<section class="panel schedule-panel"><div class="panel-top"><div><div class="icon-label">DOCTOR TIMETABLE</div><h2>No doctors are available</h2></div></div><div class="empty-state"><strong>No doctors have been added yet</strong>Ask your clinic owner to add a doctor before scheduling appointments.</div></section>`;
   timetableDoctorId = doctor.id;
   const schedule = dashboardData.schedules?.[doctor.id] || { days: [1, 2, 3, 4, 5], startTime: '09:00', endTime: '17:00' };
   const workingDays = schedule.days || [1, 2, 3, 4, 5];
@@ -179,7 +249,7 @@ function receptionistScheduleMarkup(appts) {
   const available = isWorkingDay ? Math.max(0, totalSlots - slotsPastCount(scheduleDate, schedule.startTime, schedule.endTime) - futureBooked) : 0;
   const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const doctorOptions = dashboardData.doctors.map(item => `<option value="${esc(item.id)}" ${item.id === doctor.id ? 'selected' : ''}>${esc(item.name)} · ${esc(item.specialty || 'Specialty not set')}</option>`).join('');
-  return `<section class="panel schedule-panel"><div class="panel-top"><div><div class="icon-label">DOCTOR TIMETABLE</div><h2>${esc(doctor.name)} · ${esc(doctor.specialty || 'Specialty not set')}</h2><div class="panel-note" style="margin-top:5px">30-minute appointments · ${esc(schedule.startTime)}–${esc(schedule.endTime)}</div></div><div class="schedule-controls"><div class="doctor-select-control"><label class="schedule-date-label">Doctor<select id="timetable-doctor">${doctorOptions}</select></label>${currentUser.role === 'owner' ? `<div class="clinic-admin-buttons">${receptionistAddDoctorMarkup()}${addReceptionistButtonMarkup()}</div>` : ''}</div><label class="schedule-date-label">Schedule date<input id="schedule-date" type="date" value="${scheduleDate}"></label></div></div><div class="schedule-hours-editor"><div><strong>Weekly availability for ${esc(doctor.name)}</strong><span>Changes are saved per doctor.</span></div><div class="schedule-day-list">${weekdays.map((day, index) => `<label><input type="checkbox" data-workday="${index}" ${workingDays.includes(index) ? 'checked' : ''}>${day}</label>`).join('')}<label class="hours-input">Opens<input type="time" id="schedule-start" value="${esc(schedule.startTime)}" step="1800"></label><label class="hours-input">Closes<input type="time" id="schedule-end" value="${esc(schedule.endTime)}" step="1800"></label><button type="button" class="secondary" id="save-schedule">Save timetable</button></div></div><div class="schedule-summary"><span><i class="key-dot busy-dot"></i>${occupied} booked</span><span><i class="key-dot available-dot"></i>${available} open</span></div><div class="schedule-grid">${slots}</div></section>`;
+  return `<section class="panel schedule-panel"><div class="panel-top"><div><div class="icon-label">DOCTOR TIMETABLE</div><h2>${esc(doctor.name)} · ${esc(doctor.specialty || 'Specialty not set')}</h2><div class="panel-note" style="margin-top:5px">30-minute appointments · ${esc(schedule.startTime)}–${esc(schedule.endTime)}</div></div><div class="schedule-controls"><label class="schedule-date-label">Doctor<select id="timetable-doctor">${doctorOptions}</select></label><label class="schedule-date-label">Schedule date<input id="schedule-date" type="date" value="${scheduleDate}"></label></div></div><div class="schedule-hours-editor"><div><strong>Weekly availability for ${esc(doctor.name)}</strong><span>Changes are saved per doctor.</span></div><div class="schedule-day-list">${weekdays.map((day, index) => `<label><input type="checkbox" data-workday="${index}" ${workingDays.includes(index) ? 'checked' : ''}>${day}</label>`).join('')}<label class="hours-input">Opens<input type="time" id="schedule-start" value="${esc(schedule.startTime)}" step="1800"></label><label class="hours-input">Closes<input type="time" id="schedule-end" value="${esc(schedule.endTime)}" step="1800"></label><button type="button" class="secondary" id="save-schedule">Save timetable</button></div></div><div class="schedule-summary"><span><i class="key-dot busy-dot"></i>${occupied} booked</span><span><i class="key-dot available-dot"></i>${available} open</span></div><div class="schedule-grid">${slots}</div></section>`;
 }
 function receptionistRequestsMarkup(appts) {
   const requests = appts.filter(appointment => appointment.status === 'requested').sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
@@ -233,6 +303,7 @@ function openAddReceptionistModal() {
     try {
       await api('/api/receptionists', { method: 'POST', body: JSON.stringify({ name: form.get('name'), email: form.get('email'), password: form.get('password') }) });
       close();
+      await loadDashboard();
       toast('Receptionist account created. Share the email and password with them.');
     } catch (error) { button.disabled = false; toast(error.message); }
   });
@@ -247,19 +318,33 @@ function renderDashboard() {
   const role = currentUser.role;
   const label = { patient: 'your visit', receptionist: 'today’s schedule', owner: 'your clinic', doctor: 'your clinic' }[role];
   const appts = dashboardData.appointments;
-  const clinicStaff = ['receptionist', 'owner'].includes(role);
-  app.innerHTML = `${renderHeader(true)}<section class="dashboard"><div class="welcome-row"><div><div class="eyebrow" style="color:var(--green)">Good to see you, ${esc(currentUser.name.split(' ')[0])}</div><h1>${role === 'owner' && dashboardData.clinic ? esc(dashboardData.clinic.name) : `Let’s take care of ${label}.`}</h1><p>${role === 'patient' ? 'Your care journey, all in one place.' : role === 'owner' ? 'Manage your clinic team, doctor timetables, and appointments.' : role === 'receptionist' ? 'Review the doctor’s timetable, then confirm a patient at an open time.' : 'Your upcoming appointments and patient notes.'}</p></div><div class="date-label">${new Intl.DateTimeFormat(i18n.locale, { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date())}</div></div>
+  const clinicStaff = role === 'receptionist';
+  app.innerHTML = `${renderHeader(true)}<section class="dashboard"><div class="welcome-row"><div><div class="eyebrow" style="color:var(--green)">Good to see you, ${esc(currentUser.name.split(' ')[0])}</div><h1>${role === 'owner' && dashboardData.clinic ? esc(dashboardData.clinic.name) : `Let’s take care of ${label}.`}</h1><p>${role === 'patient' ? 'Your care journey, all in one place.' : role === 'owner' ? 'Manage your clinic team and staff access.' : role === 'receptionist' ? 'Review the doctor’s timetable, then confirm a patient at an open time.' : 'Your upcoming appointments and patient notes.'}</p></div><div class="date-label">${new Intl.DateTimeFormat(i18n.locale, { weekday: 'long', month: 'long', day: 'numeric' }).format(new Date())}</div></div>
     ${statsMarkup(role, appts)}
     ${role === 'patient' ? patientOverviewMarkup(appts) : ''}
+    ${role === 'owner' ? ownerVerificationMarkup() : ''}
+    ${role === 'owner' ? ownerTeamMarkup() : ''}
     ${clinicStaff ? receptionistRequestsMarkup(appts) : ''}
     ${clinicStaff ? receptionistScheduleMarkup(appts) : ''}
-    ${clinicStaff ? receptionistDoctorBookingsMarkup(appts) : `<section class="panel"><div class="panel-top"><h2>${role === 'patient' ? 'My appointments' : 'Patient appointments'}</h2><span class="panel-note">${appts.length} total</span></div>${appts.length ? appts.map(a => appointmentCard(a, role)).join('') : `<div class="empty-state"><strong>${role === 'patient' ? 'Your next step starts here' : 'No appointments yet'}</strong>${role === 'patient' ? 'Request an appointment and share a short note for your doctor.' : 'New patient appointment requests will appear here.'}</div>`}</section>`}
+    ${clinicStaff ? receptionistDoctorBookingsMarkup(appts) : ['owner', 'patient'].includes(role) ? (role === 'patient' ? `<section class="panel"><div class="panel-top"><h2>My appointments</h2><span class="panel-note">${appts.length} total</span></div>${appts.length ? appts.map(a => appointmentCard(a, role)).join('') : `<div class="empty-state"><strong>Your next step starts here</strong>Request an appointment and share a short note for your doctor.</div>`}</section>` : '') : `<section class="panel"><div class="panel-top"><h2>Patient appointments</h2><span class="panel-note">${appts.length} total</span></div>${appts.length ? appts.map(a => appointmentCard(a, role)).join('') : `<div class="empty-state"><strong>No appointments yet</strong>New patient appointment requests will appear here.</div>`}</section>`}
     <p class="helper" style="text-align:center;margin-top:22px">CarePath · Thoughtful care, better connected.</p></section>`;
   i18n.apply(app);
   bindLanguagePicker('#header-language');
   document.querySelector('#logout').addEventListener('click', signOut);
   document.querySelector('#open-add-doctor')?.addEventListener('click', openAddDoctorModal);
   document.querySelector('#open-add-receptionist')?.addEventListener('click', openAddReceptionistModal);
+  document.querySelectorAll('[data-remove-staff]').forEach(button => button.addEventListener('click', async () => {
+    const name = button.dataset.staffName;
+    const role = button.dataset.staffRole;
+    const roleLabel = role === 'doctor' ? 'doctor' : 'receptionist';
+    if (!window.confirm(`Remove ${name} from your clinic team? Their sign-in will be deleted. Completed appointment records will be kept.`)) return;
+    button.disabled = true;
+    try {
+      await api(`/api/team/${encodeURIComponent(button.dataset.removeStaff)}`, { method: 'DELETE' });
+      await loadDashboard();
+      toast(`${name} was removed from your clinic team.`);
+    } catch (error) { button.disabled = false; toast(error.message); }
+  }));
   document.querySelector('#notification-button')?.addEventListener('click', event => { event.stopPropagation(); const menu = document.querySelector('#notification-popover'); menu.hidden = !menu.hidden; event.currentTarget.setAttribute('aria-expanded', String(!menu.hidden)); });
   document.addEventListener('click', event => { const wrap = document.querySelector('.notification-menu-wrap'); if (wrap && !wrap.contains(event.target)) { const menu = wrap.querySelector('.notification-popover'); const button = wrap.querySelector('#notification-button'); menu.hidden = true; button.setAttribute('aria-expanded', 'false'); } });
   document.querySelectorAll('[data-save-visit-status]').forEach(button => button.addEventListener('click', async () => { const card = button.closest('.appointment'); const visitStatus = 'completed'; button.disabled = true; try { const result = await api(`/api/appointments/${button.dataset.saveVisitStatus}/visit-status`, { method: 'POST', body: JSON.stringify({ visitStatus }) }); await loadDashboard(); toast(result.changed ? 'Visit status updated; patient notified.' : 'Visit status saved.'); } catch (error) { button.disabled = false; toast(error.message); } }));
@@ -275,7 +360,7 @@ function renderDashboard() {
   });
   document.querySelectorAll('[data-open-booking]').forEach(button => button.addEventListener('click', renderPatientBooking));
   document.querySelectorAll('[data-revisit]').forEach(button => button.addEventListener('click', () => openRevisit(button.dataset.revisit)));
-  document.querySelectorAll('[data-read]').forEach(button => button.addEventListener('click', async () => { const wasOpen = document.querySelector('#notification-popover') && !document.querySelector('#notification-popover').hidden; await api(`/api/notifications/${button.dataset.read}/read`, { method: 'POST', body: '{}' }); await loadDashboard(); if (wasOpen) { const menu = document.querySelector('#notification-popover'); const bell = document.querySelector('#notification-button'); if (menu && bell) { menu.hidden = false; bell.setAttribute('aria-expanded', 'true'); } } }));
+  bindNotificationReadButtons(document.querySelector('#notification-popover'));
 
 }
 function nextHalfHourLocal() {
@@ -299,7 +384,7 @@ function validateClinicPreferenceInput(input, doctorIdOverride = '') {
 }
 function patientRequestForm() {
   const minimum = nextHalfHourLocal();
-  return `<section class="panel"><div class="panel-top"><h2>Appointment details</h2><span class="panel-note">Fields marked * are required</span></div><form id="request-form" class="request-grid"><div class="field"><label for="patientName">Patient full name <span class="required-mark">*</span></label><input id="patientName" name="patientName" type="text" autocomplete="name" maxlength="100" placeholder="Enter your full name" required></div><div class="field"><label for="preferredTime">Preferred date and time <span class="required-mark">*</span></label><input type="datetime-local" id="preferredTime" name="preferredTime" min="${minimum}" step="1800" required><div class="field-hint" id="schedule-hint">Select a doctor to see clinic hours and available days.</div></div><div class="field full"><label for="doctorId">Doctor and specialty <span class="required-mark">*</span></label><select id="doctorId" name="doctorId" required><option value="" disabled selected>Select a doctor</option>${dashboardData.doctors.map(doctor => `<option value="${esc(doctor.id)}">${esc(doctor.name)} · ${esc(doctor.specialty || 'Specialty not set')}${doctor.clinicName ? ` · ${esc(doctor.clinicName)}` : ''}</option>`).join('')}</select></div><div class="field full"><label for="originalMessage">Your message <span class="required-mark">*</span></label><textarea id="originalMessage" name="originalMessage" maxlength="1200" required placeholder="Describe what is bothering you and when it started…"></textarea><div class="field-hint">Your original wording will stay visible to you and your doctor.</div></div><div class="field full ai-draft-control"><div><label>Create a draft summary with AI</label><p>Clicking the button sends your note to OpenRouter for processing.</p></div><button class="secondary" id="generate-summary" type="button">Create AI draft</button></div><div class="field full"><label for="approvedSummary">Summary for your doctor <span class="required-mark">*</span></label><textarea id="approvedSummary" name="approvedSummary" maxlength="500" required placeholder="Write a short summary for your doctor…"></textarea><div class="helper booking-summary-helper">Review and approve your summary before sharing it.<span id="summary-count">0 / 500</span></div></div><label class="summary-approval full"><input id="summaryApproved" name="summaryApproved" type="checkbox" required><span>I reviewed this summary and approve sharing it with my doctor. <b class="required-mark">*</b></span></label><div class="form-actions full"><button class="primary" type="submit">Send request to reception</button></div></form></section>`;
+  return `<section class="panel"><div class="panel-top"><h2>Appointment details</h2><span class="panel-note">Fields marked * are required</span></div><form id="request-form" class="request-grid"><div class="field"><label for="patientName">Patient full name <span class="required-mark">*</span></label><input id="patientName" name="patientName" type="text" autocomplete="name" maxlength="100" placeholder="Enter your full name" required></div><div class="field"><label for="preferredTime">Preferred date and time <span class="required-mark">*</span></label><input type="datetime-local" id="preferredTime" name="preferredTime" min="${minimum}" step="1800" required><div class="field-hint" id="schedule-hint">Select a doctor to see clinic hours and available days.</div></div><div class="field full"><label for="doctorId">Doctor and specialty <span class="required-mark">*</span></label><select id="doctorId" name="doctorId" required><option value="" disabled selected>Select a doctor</option>${dashboardData.doctors.map(doctor => `<option value="${esc(doctor.id)}">${esc(doctor.name)} · ${esc(doctor.specialty || 'Specialty not set')}${doctor.clinicName ? ` · ${esc(doctor.clinicName)}` : ''}</option>`).join('')}</select></div><div class="field full"><label for="originalMessage">Your message <span class="required-mark">*</span></label><textarea id="originalMessage" name="originalMessage" maxlength="1200" required placeholder="Describe what is bothering you and when it started…"></textarea><div class="field-hint">Your original wording will stay visible to you and your doctor.</div></div><div class="field full draft-summary-control"><div><label>Create a draft summary</label><p>Clicking the button sends your note to CarePath’s summary service to prepare a draft.</p></div><button class="secondary" id="generate-summary" type="button">Create draft</button></div><div class="field full"><label for="approvedSummary">Summary for your doctor <span class="required-mark">*</span></label><textarea id="approvedSummary" name="approvedSummary" maxlength="500" required placeholder="Write a short summary for your doctor…"></textarea><div class="helper booking-summary-helper">Review and approve your summary before sharing it.<span id="summary-count">0 / 500</span></div></div><label class="summary-approval full"><input id="summaryApproved" name="summaryApproved" type="checkbox" required><span>I reviewed this summary and approve sharing it with my doctor. <b class="required-mark">*</b></span></label><div class="form-actions full"><button class="primary" type="submit">Send request to reception</button></div></form></section>`;
 }
 function localDateTimeValue(date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
@@ -370,7 +455,7 @@ function bindPatientRequestForm() {
       document.querySelector('#summaryApproved').checked = false;
       toast('Draft ready. Review and approve it before sending.');
     } catch (error) { toast(error.message); }
-    finally { generate.disabled = false; generate.textContent = 'Create AI draft'; }
+    finally { generate.disabled = false; generate.textContent = 'Create draft'; }
   });
   const preferredTimeInput = form?.querySelector('#preferredTime');
   preferredTimeInput?.addEventListener('input', () => validateClinicPreferenceInput(preferredTimeInput));
@@ -416,6 +501,7 @@ function openDelay(id) {
 }
 async function loadDashboard() { dashboardData = await api('/api/dashboard'); renderDashboard(); }
 async function signOut() { await api('/api/logout', { method: 'POST', body: '{}' }); currentUser = null; renderLogin(); }
+setInterval(refreshNotificationWidget, 12000);
 let toastTimer;
 function toast(message) { document.querySelector('.toast')?.remove(); const el = document.createElement('div'); el.className = 'toast'; el.textContent = i18n.translateText(message); document.body.append(el); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.remove(), 3200); }
 function renderOpening() {
@@ -428,6 +514,10 @@ function renderOpening() {
   const pause = window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 150 : 1550;
   await new Promise(resolve => setTimeout(resolve, pause));
   const result = await session;
-  if (result?.user) { currentUser = result.user; await loadDashboard(); }
-  else renderLogin();
+  if (result?.user?.role === 'admin') { window.location.replace('http://localhost:4400/'); return; }
+  if (result?.user) {
+    currentUser = result.user;
+    try { await loadDashboard(); }
+    catch (error) { currentUser = null; renderLogin(error.message); }
+  } else renderLogin();
 })();

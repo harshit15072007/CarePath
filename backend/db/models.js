@@ -6,7 +6,7 @@ const userSchema = new Schema({
   _id: { type: String, required: true },
   name: { type: String, required: true },
   email: { type: String, required: true, unique: true, lowercase: true, index: true },
-  role: { type: String, enum: ['patient', 'owner', 'receptionist', 'doctor'], required: true, index: true },
+  role: { type: String, enum: ['patient', 'owner', 'receptionist', 'doctor', 'admin'], required: true, index: true },
   clinicId: { type: String, index: true },
   active: { type: Boolean, default: true },
   specialty: String,
@@ -61,7 +61,35 @@ const clinicSchema = new Schema({
   _id: { type: String, required: true },
   name: { type: String, required: true },
   ownerId: { type: String, required: true, index: true },
-  createdAt: { type: String, required: true }
+  createdAt: { type: String, required: true },
+  facilityType: String,
+  address: String,
+  state: String,
+  district: String,
+  registrationType: String,
+  registrationNumber: String,
+  issuingAuthority: String,
+  registrationExpiry: String,
+  verificationStatus: { type: String, default: 'pending' },
+  certificateName: String,
+  certificateData: String,
+  aiReview: {
+    status: String,
+    registryStatus: String,
+    recommendation: String,
+    summary: String,
+    findings: [String],
+    documentFields: Schema.Types.Mixed,
+    sources: [Schema.Types.Mixed],
+    reviewedAt: String,
+    model: String
+  },
+  adminDecision: {
+    status: String,
+    notes: String,
+    decidedAt: String,
+    decidedBy: String
+  }
 }, { versionKey: false });
 
 module.exports = {
