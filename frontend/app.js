@@ -11,6 +11,8 @@ let activeRole = 'patient';
 let authMode = 'choose';
 let dashboardData = { appointments: [], notifications: [], clinics: [], doctors: [], schedules: {} };
 let currentUser = null;
+let currentView = 'login';
+let notificationOutsideHandlerBound = false;
 let timetableDoctorId = 'd1';
 let selectedBookingClinicId = '';
 let clinicDoctorsRequestId = 0;
@@ -45,6 +47,7 @@ function bindLanguagePicker(selector) {
 }
 
 function renderLogin(message = '') {
+  currentView = 'login';
   const choosingAccess = authMode === 'choose';
   const patientLogin = authMode === 'patient-login';
   const clinicLogin = authMode === 'clinic-login';
@@ -317,6 +320,7 @@ function receptionistDoctorBookingsMarkup(appts) {
   return `<section class="panel"><div class="panel-top"><div><h2>${esc(doctor.name)} · ${esc(doctor.specialty || 'Specialty not set')}</h2></div><span class="panel-note">${bookings.length} booked</span></div>${bookings.length ? bookings.map(appointment => appointmentCard(appointment, 'receptionist')).join('') : `<div class="empty-state"><strong>No confirmed appointments for this doctor</strong>Booked visits for other doctors appear when you switch the timetable above.</div>`}</section>`;
 }
 function renderDashboard() {
+  currentView = 'dashboard';
   const role = currentUser.role;
   const label = { patient: 'your visit', receptionist: 'today’s schedule', owner: 'your clinic', doctor: 'your clinic' }[role];
   const appts = dashboardData.appointments;
@@ -348,7 +352,10 @@ function renderDashboard() {
     } catch (error) { button.disabled = false; toast(error.message); }
   }));
   document.querySelector('#notification-button')?.addEventListener('click', event => { event.stopPropagation(); const menu = document.querySelector('#notification-popover'); menu.hidden = !menu.hidden; event.currentTarget.setAttribute('aria-expanded', String(!menu.hidden)); });
-  document.addEventListener('click', event => { const wrap = document.querySelector('.notification-menu-wrap'); if (wrap && !wrap.contains(event.target)) { const menu = wrap.querySelector('.notification-popover'); const button = wrap.querySelector('#notification-button'); menu.hidden = true; button.setAttribute('aria-expanded', 'false'); } });
+  if (!notificationOutsideHandlerBound) {
+    document.addEventListener('click', event => { const wrap = document.querySelector('.notification-menu-wrap'); if (wrap && !wrap.contains(event.target)) { const menu = wrap.querySelector('.notification-popover'); const button = wrap.querySelector('#notification-button'); menu.hidden = true; button.setAttribute('aria-expanded', 'false'); } });
+    notificationOutsideHandlerBound = true;
+  }
   document.querySelectorAll('[data-save-visit-status]').forEach(button => button.addEventListener('click', async () => { const card = button.closest('.appointment'); const visitStatus = 'completed'; button.disabled = true; try { const result = await api(`/api/appointments/${button.dataset.saveVisitStatus}/visit-status`, { method: 'POST', body: JSON.stringify({ visitStatus }) }); await loadDashboard(); toast(result.changed ? 'Visit status updated; patient notified.' : 'Visit status saved.'); } catch (error) { button.disabled = false; toast(error.message); } }));
   document.querySelectorAll('[data-book]').forEach(button => button.addEventListener('click', () => openBooking(button.dataset.book)));
   document.querySelectorAll('[data-delay]').forEach(button => button.addEventListener('click', () => openDelay(button.dataset.delay)));
@@ -480,6 +487,14 @@ function bindPatientRequestForm() {
   const form = document.querySelector('#request-form');
   const clinicSelect = form?.querySelector('#clinicId');
   const doctorSelect = form?.querySelector('#doctorId');
+  const patientNameInput = form?.querySelector('#patientName');
+  if (patientNameInput && currentUser?.name) {
+    patientNameInput.value = currentUser.name;
+    const hint = document.createElement('div');
+    hint.className = 'field-hint';
+    hint.textContent = 'This name will appear on your appointment request. You can change it if you’re booking for someone else.';
+    patientNameInput.parentElement.append(hint);
+  }
   const summary = document.querySelector('#approvedSummary');
   const generate = document.querySelector('#generate-summary');
   summary?.addEventListener('input', event => { const count = document.querySelector('#summary-count'); if (count) count.textContent = `${event.target.value.length} / 500`; document.querySelector('#summaryApproved').required = Boolean(event.target.value.trim()); });
@@ -522,6 +537,7 @@ function bindPatientRequestForm() {
   });
 }
 function renderPatientBooking() {
+  currentView = 'patient-booking';
   app.innerHTML = `${renderHeader()}<main class="booking-page"><div class="booking-back"><button class="quiet" id="booking-back">← My appointments</button><span>Appointment request</span></div><section class="booking-intro"><div class="eyebrow" style="color:var(--green)">A GOOD FIRST STEP</div><h1>Tell us how we can help.</h1><p>Share a preferred time and a short note. Reception will check the doctor’s timetable and confirm your appointment.</p></section><div class="booking-layout"><div>${patientRequestForm()}</div><aside class="booking-sidecard"><div class="booking-side-icon">✳</div><div class="icon-label">WHAT HAPPENS NEXT</div><h2>Your care team gets ready before you arrive.</h2><div class="booking-steps"><div><span>1</span><p><strong>You send a request</strong><br>Include a preferred time and a short summary.</p></div><div><span>2</span><p><strong>Reception checks availability</strong><br>They match your request to the doctor’s schedule.</p></div><div><span>3</span><p><strong>You receive confirmation</strong><br>If the time changes, reception will let you know.</p></div></div></aside></div><p class="helper booking-footer">Your preferred time is a request. Reception confirms the appointment after checking availability.</p></main>`;
   i18n.apply(app);
   bindLanguagePicker('#header-language');
@@ -544,8 +560,21 @@ function openDelay(id) {
   });
 }
 async function loadDashboard() { dashboardData = await api('/api/dashboard'); renderDashboard(); }
+async function refreshStaffDashboard() {
+  if (!currentUser || !['receptionist', 'doctor'].includes(currentUser.role) || currentView !== 'dashboard' || document.hidden) return;
+  if (document.querySelector('.modal-backdrop') || document.querySelector('#notification-popover:not([hidden])')) return;
+  if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+  try {
+    const latest = await api('/api/dashboard');
+    if (JSON.stringify(latest.appointments || []) !== JSON.stringify(dashboardData.appointments || [])) {
+      dashboardData = latest;
+      renderDashboard();
+    }
+  } catch {}
+}
 async function signOut() { await api('/api/logout', { method: 'POST', body: '{}' }); currentUser = null; renderLogin(); }
 setInterval(refreshNotificationWidget, 12000);
+setInterval(refreshStaffDashboard, 12000);
 let toastTimer;
 function toast(message) { document.querySelector('.toast')?.remove(); const el = document.createElement('div'); el.className = 'toast'; el.textContent = i18n.translateText(message); document.body.append(el); clearTimeout(toastTimer); toastTimer = setTimeout(() => el.remove(), 3200); }
 function renderOpening() {

@@ -128,6 +128,7 @@
     'Timetable unavailable; clinic hours are 9:00–17:00, Monday–Friday.': 'समय-सारणी उपलब्ध नहीं है; क्लिनिक सोमवार–शुक्रवार, 9:00–17:00 खुला है।',
     'Patient full name': 'मरीज़ का पूरा नाम',
     'Enter your full name': 'अपना पूरा नाम लिखें',
+    'This name will appear on your appointment request. You can change it if you’re booking for someone else.': 'यह नाम आपके अपॉइंटमेंट अनुरोध पर दिखेगा। किसी और के लिए बुकिंग करने पर आप इसे बदल सकते हैं।',
     'Preferred date and time': 'पसंदीदा तारीख और समय',
     'Clinic hours are 9:00 AM–5:00 PM; the last appointment starts at 4:30 PM.': 'क्लिनिक का समय सुबह 9 से शाम 5 बजे तक है; आख़िरी अपॉइंटमेंट शाम 4:30 बजे शुरू होता है।',
     'Your message': 'आपकी जानकारी',

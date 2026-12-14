@@ -654,7 +654,10 @@ app.post('/api/appointments', async (req, res, next) => {
     if (summary.length > 500) return send(res, 400, { error: 'Keep the summary under 500 characters.' });
     if (summary && req.body.summaryApproved !== true) return send(res, 400, { error: 'Review and approve the summary before sending your request.' });
     const appointment = await Appointment.create({ _id: crypto.randomUUID(), patientId: user.id, clinicId: doctor.clinicId, patientName, doctorId: doctor._id, doctorName: doctor.name, specialty: doctor.specialty, originalMessage, summary, preferredTime, scheduledAt: '', status: 'requested', createdAt: new Date().toISOString() });
-    await addReceptionNotice(doctor.clinicId, `${patientName} requested an appointment.`, appointment._id);
+    await Promise.all([
+      addReceptionNotice(doctor.clinicId, `${patientName} requested an appointment.`, appointment._id),
+      addNotice(doctor._id, `${patientName} requested an appointment with you.`, appointment._id)
+    ]);
     return send(res, 201, { appointment: plainDocument(appointment) });
   } catch (error) { return next(error); }
 });
