@@ -9,9 +9,11 @@ const demo = {
 const indianRegions = ['Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh', 'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jharkhand', 'Karnataka', 'Kerala', 'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram', 'Nagaland', 'Odisha', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal', 'Andaman and Nicobar Islands', 'Chandigarh', 'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Jammu and Kashmir', 'Ladakh', 'Lakshadweep', 'Puducherry'];
 let activeRole = 'patient';
 let authMode = 'choose';
-let dashboardData = { appointments: [], notifications: [], doctors: [], schedules: {} };
+let dashboardData = { appointments: [], notifications: [], clinics: [], doctors: [], schedules: {} };
 let currentUser = null;
 let timetableDoctorId = 'd1';
+let selectedBookingClinicId = '';
+let clinicDoctorsRequestId = 0;
 const nowDate = new Date();
 let scheduleDate = [nowDate.getFullYear(), String(nowDate.getMonth() + 1).padStart(2, '0'), String(nowDate.getDate()).padStart(2, '0')].join('-');
 
@@ -373,7 +375,8 @@ function validateClinicPreferenceInput(input, doctorIdOverride = '') {
   if (!input.value) { input.setCustomValidity(''); return false; }
   const date = new Date(input.value);
   const minutes = date.getHours() * 60 + date.getMinutes();
-  const selectedDoctor = doctorIdOverride || document.querySelector('#doctorId')?.value || dashboardData.doctors[0]?.id || 'd1';
+  const selectedDoctor = doctorIdOverride || document.querySelector('#doctorId')?.value;
+  if (!selectedDoctor) { input.setCustomValidity(i18n.translateText('Choose a clinic and doctor first.')); return false; }
   const schedule = dashboardData.schedules?.[selectedDoctor] || { days: [1, 2, 3, 4, 5], startTime: '09:00', endTime: '17:00' };
   const validTime = Number.isFinite(date.getTime()) && minutes >= timeToMinutes(schedule.startTime) && minutes + 30 <= timeToMinutes(schedule.endTime) && date.getMinutes() % 30 === 0;
   const validDay = (schedule.days || []).includes(date.getDay());
@@ -384,10 +387,44 @@ function validateClinicPreferenceInput(input, doctorIdOverride = '') {
 }
 function patientRequestForm() {
   const minimum = nextHalfHourLocal();
-  return `<section class="panel"><div class="panel-top"><h2>Appointment details</h2><span class="panel-note">Fields marked * are required</span></div><form id="request-form" class="request-grid"><div class="field"><label for="patientName">Patient full name <span class="required-mark">*</span></label><input id="patientName" name="patientName" type="text" autocomplete="name" maxlength="100" placeholder="Enter your full name" required></div><div class="field"><label for="preferredTime">Preferred date and time <span class="required-mark">*</span></label><input type="datetime-local" id="preferredTime" name="preferredTime" min="${minimum}" step="1800" required><div class="field-hint" id="schedule-hint">Select a doctor to see clinic hours and available days.</div></div><div class="field full"><label for="doctorId">Doctor and specialty <span class="required-mark">*</span></label><select id="doctorId" name="doctorId" required><option value="" disabled selected>Select a doctor</option>${dashboardData.doctors.map(doctor => `<option value="${esc(doctor.id)}">${esc(doctor.name)} · ${esc(doctor.specialty || 'Specialty not set')}${doctor.clinicName ? ` · ${esc(doctor.clinicName)}` : ''}</option>`).join('')}</select></div><div class="field full"><label for="originalMessage">Your message <span class="required-mark">*</span></label><textarea id="originalMessage" name="originalMessage" maxlength="1200" required placeholder="Describe what is bothering you and when it started…"></textarea><div class="field-hint">Your original wording will stay visible to you and your doctor.</div></div><div class="field full draft-summary-control"><div><label>Create a draft summary</label><p>Clicking the button sends your note to CarePath’s summary service to prepare a draft.</p></div><button class="secondary" id="generate-summary" type="button">Create draft</button></div><div class="field full"><label for="approvedSummary">Summary for your doctor <span class="required-mark">*</span></label><textarea id="approvedSummary" name="approvedSummary" maxlength="500" required placeholder="Write a short summary for your doctor…"></textarea><div class="helper booking-summary-helper">Review and approve your summary before sharing it.<span id="summary-count">0 / 500</span></div></div><label class="summary-approval full"><input id="summaryApproved" name="summaryApproved" type="checkbox" required><span>I reviewed this summary and approve sharing it with my doctor. <b class="required-mark">*</b></span></label><div class="form-actions full"><button class="primary" type="submit">Send request to reception</button></div></form></section>`;
+  const clinicOptions = (dashboardData.clinics || []).map(clinic => `<option value="${esc(clinic.id)}" ${selectedBookingClinicId === clinic.id ? 'selected' : ''}>${esc(clinic.name)}${clinic.district ? ` · ${esc(clinic.district)}` : ''}${clinic.state ? `, ${esc(clinic.state)}` : ''}</option>`).join('');
+  const selectedDoctors = dashboardData.doctors.filter(doctor => doctor.clinicId === selectedBookingClinicId);
+  return `<section class="panel"><div class="panel-top"><h2>Appointment details</h2><span class="panel-note">Fields marked * are required</span></div><form id="request-form" class="request-grid"><div class="field full"><label for="clinicId">Clinic <span class="required-mark">*</span></label><select id="clinicId" name="clinicId" required><option value="">${clinicOptions ? 'Select a clinic' : 'No verified clinics available'}</option>${clinicOptions}</select></div><div class="field full"><label for="doctorId">Doctor and specialty <span class="required-mark">*</span></label><select id="doctorId" name="doctorId" ${selectedDoctors.length ? '' : 'disabled'} required><option value="">${selectedBookingClinicId ? 'Select a doctor' : 'Choose a clinic first'}</option>${selectedDoctors.map(doctor => `<option value="${esc(doctor.id)}">${esc(doctor.name)} · ${esc(doctor.specialty || 'Specialty not set')}</option>`).join('')}</select></div><div class="field"><label for="patientName">Patient full name <span class="required-mark">*</span></label><input id="patientName" name="patientName" type="text" autocomplete="name" maxlength="100" placeholder="Enter your full name" required></div><div class="field"><label for="preferredTime">Preferred date and time <span class="required-mark">*</span></label><input type="datetime-local" id="preferredTime" name="preferredTime" min="${minimum}" step="1800" required><div class="field-hint" id="schedule-hint">Choose a clinic and doctor to see the timetable.</div></div><div class="field full"><label for="originalMessage">Your message <span class="required-mark">*</span></label><textarea id="originalMessage" name="originalMessage" maxlength="1200" required placeholder="Describe what is bothering you and when it started…"></textarea><div class="field-hint">Your original wording will stay visible to you and your doctor.</div></div><div class="field full draft-summary-control"><div><label>Create a draft summary <span class="optional">(Optional)</span></label><p>Use the button to prepare a draft, or send your original message without one.</p></div><button class="secondary" id="generate-summary" type="button">Create draft</button></div><div class="field full"><label for="approvedSummary">Summary for your doctor <span class="optional">(Optional)</span></label><textarea id="approvedSummary" name="approvedSummary" maxlength="500" placeholder="Write a short summary if you want to share one…"></textarea><div class="helper booking-summary-helper">If you add a summary, approve it before sharing. Your original message can be sent on its own.<span id="summary-count">0 / 500</span></div></div><label class="summary-approval full"><input id="summaryApproved" name="summaryApproved" type="checkbox"><span>I reviewed this summary and approve sharing it with my doctor.</span></label><div class="form-actions full"><button class="primary" type="submit">Send request to reception</button></div></form></section>`;
 }
 function localDateTimeValue(date) {
   return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
+}
+function setBookingScheduleHint(doctorId) {
+  const hint = document.querySelector('#schedule-hint');
+  if (!hint) return;
+  const schedule = dashboardData.schedules?.[doctorId];
+  if (!doctorId || !schedule) { hint.textContent = i18n.translateText(doctorId ? 'Timetable unavailable; clinic hours are 9:00–17:00, Monday–Friday.' : 'Choose a doctor to see their available days and clinic hours.'); return; }
+  const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].filter((_, day) => (schedule.days || []).includes(day)).join(', ');
+  hint.textContent = `Available ${days || 'no days'} · ${schedule.startTime}–${schedule.endTime}.`;
+}
+async function fetchBookingClinicDoctors(clinicId, doctorSelect) {
+  const requestId = ++clinicDoctorsRequestId;
+  dashboardData.doctors = [];
+  doctorSelect.disabled = true;
+  doctorSelect.innerHTML = `<option value="">${clinicId ? 'Loading doctors…' : 'Choose a clinic first'}</option>`;
+  i18n.apply(doctorSelect);
+  setBookingScheduleHint('');
+  if (!clinicId) return;
+  try {
+    const result = await api(`/api/clinics/${encodeURIComponent(clinicId)}/doctors`);
+    if (requestId !== clinicDoctorsRequestId || document.querySelector('#clinicId')?.value !== clinicId) return;
+    dashboardData.doctors = result.doctors || [];
+    dashboardData.schedules = { ...dashboardData.schedules, ...(result.schedules || {}) };
+    doctorSelect.innerHTML = `<option value="">${dashboardData.doctors.length ? 'Select a doctor' : 'No doctors listed at this clinic'}</option>${dashboardData.doctors.map(doctor => `<option value="${esc(doctor.id)}">${esc(doctor.name)} · ${esc(doctor.specialty || 'Specialty not set')}</option>`).join('')}`;
+    doctorSelect.disabled = dashboardData.doctors.length === 0;
+    i18n.apply(doctorSelect);
+  } catch (error) {
+    if (requestId === clinicDoctorsRequestId) {
+      doctorSelect.innerHTML = '<option value="">Could not load doctors</option>';
+      i18n.apply(doctorSelect);
+      toast(error.message);
+    }
+  }
 }
 function findOpenTimeSuggestions(appointment, preferredValue) {
   const preferred = new Date(preferredValue);
@@ -441,9 +478,11 @@ function openRevisit(id) {
 }
 function bindPatientRequestForm() {
   const form = document.querySelector('#request-form');
+  const clinicSelect = form?.querySelector('#clinicId');
+  const doctorSelect = form?.querySelector('#doctorId');
   const summary = document.querySelector('#approvedSummary');
   const generate = document.querySelector('#generate-summary');
-  summary?.addEventListener('input', event => { const count = document.querySelector('#summary-count'); if (count) count.textContent = `${event.target.value.length} / 500`; });
+  summary?.addEventListener('input', event => { const count = document.querySelector('#summary-count'); if (count) count.textContent = `${event.target.value.length} / 500`; document.querySelector('#summaryApproved').required = Boolean(event.target.value.trim()); });
   generate?.addEventListener('click', async () => {
     const originalMessage = document.querySelector('#originalMessage').value.trim();
     if (!originalMessage) { toast('Write your message first.'); return; }
@@ -453,18 +492,23 @@ function bindPatientRequestForm() {
       summary.value = result.summary;
       document.querySelector('#summary-count').textContent = `${result.summary.length} / 500`;
       document.querySelector('#summaryApproved').checked = false;
+      document.querySelector('#summaryApproved').required = Boolean(summary.value.trim());
       toast('Draft ready. Review and approve it before sending.');
     } catch (error) { toast(error.message); }
     finally { generate.disabled = false; generate.textContent = 'Create draft'; }
   });
   const preferredTimeInput = form?.querySelector('#preferredTime');
+  clinicSelect?.addEventListener('change', async event => {
+    selectedBookingClinicId = event.target.value;
+    if (preferredTimeInput) preferredTimeInput.setCustomValidity('');
+    await fetchBookingClinicDoctors(selectedBookingClinicId, doctorSelect);
+  });
   preferredTimeInput?.addEventListener('input', () => validateClinicPreferenceInput(preferredTimeInput));
-  form?.querySelector('#doctorId')?.addEventListener('change', event => {
-    const schedule = dashboardData.schedules?.[event.target.value];
-    const hint = document.querySelector('#schedule-hint');
-    if (schedule && hint) hint.textContent = `Available ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].filter((_, day) => schedule.days.includes(day)).join(', ') || 'no days'} · ${schedule.startTime}–${schedule.endTime}.`;
+  doctorSelect?.addEventListener('change', event => {
+    setBookingScheduleHint(event.target.value);
     if (preferredTimeInput?.value) validateClinicPreferenceInput(preferredTimeInput);
   });
+  if (selectedBookingClinicId) fetchBookingClinicDoctors(selectedBookingClinicId, doctorSelect);
   if (form) form.addEventListener('submit', async event => {
     event.preventDefault();
     if (!validateClinicPreferenceInput(preferredTimeInput)) { preferredTimeInput.reportValidity(); return; }

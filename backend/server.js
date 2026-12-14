@@ -580,9 +580,25 @@ app.get('/api/dashboard', async (req, res, next) => {
       appointments,
       notifications: notifications.map(plainDocument),
       doctors: doctors.map(doctor => ({ ...safeUser(doctor), clinicName: clinicNames.get(doctor.clinicId) || (clinic?._id === doctor.clinicId ? clinic.name : '') })),
+      clinics: user.role === 'patient' ? clinicsList.map(item => ({ id: item._id, name: item.name, state: item.state, district: item.district })) : [],
       staff: staff.map(safeUser),
       schedules: Object.fromEntries(schedulesList.map(item => [item._id, { days: item.days, startTime: item.startTime, endTime: item.endTime }])),
       clinic: clinic ? publicClinic(clinic) : null
+    });
+  } catch (error) { return next(error); }
+});
+
+app.get('/api/clinics/:clinicId/doctors', async (req, res, next) => {
+  try {
+    const user = await authenticated(req, res, ['patient']); if (!user) return;
+    const clinic = await Clinic.findOne({ _id: req.params.clinicId, verificationStatus: 'verified' }).select('_id name').lean();
+    if (!clinic) return send(res, 404, { error: 'That clinic is not available for appointment requests.' });
+    const doctors = await User.find({ clinicId: clinic._id, role: 'doctor', active: { $ne: false } }).sort({ name: 1 }).lean();
+    const doctorIds = doctors.map(doctor => doctor._id);
+    const schedules = await DoctorSchedule.find({ _id: { $in: doctorIds } }).lean();
+    return send(res, 200, {
+      doctors: doctors.map(doctor => ({ id: doctor._id, name: doctor.name, specialty: doctor.specialty || '', clinicId: clinic._id, clinicName: clinic.name })),
+      schedules: Object.fromEntries(schedules.map(item => [item._id, { days: item.days, startTime: item.startTime, endTime: item.endTime }]))
     });
   } catch (error) { return next(error); }
 });
@@ -621,19 +637,22 @@ app.post('/api/appointments', async (req, res, next) => {
   try {
     const user = await authenticated(req, res, ['patient']); if (!user) return;
     const patientName = String(req.body.patientName || '').trim();
+    const clinicId = String(req.body.clinicId || '').trim();
     const preferredTime = String(req.body.preferredTime || '').trim();
     const originalMessage = String(req.body.originalMessage || '').trim();
     const summary = String(req.body.approvedSummary || '').trim();
-    const doctor = await User.findOne({ _id: String(req.body.doctorId || ''), role: 'doctor', active: { $ne: false } }).lean();
+    const doctor = await User.findOne({ _id: String(req.body.doctorId || ''), clinicId, role: 'doctor', active: { $ne: false } }).lean();
     if (!patientName || patientName.length > 100) return send(res, 400, { error: 'Enter the patient’s full name (up to 100 characters).' });
     if (!preferredTime || !Number.isFinite(new Date(preferredTime).getTime()) || new Date(preferredTime).getTime() <= Date.now()) return send(res, 400, { error: 'Choose a valid future preferred date and time.' });
-    if (!doctor) return send(res, 400, { error: 'Choose a doctor.' });
+    if (!clinicId) return send(res, 400, { error: 'Choose a clinic.' });
+    if (!doctor) return send(res, 400, { error: 'Choose a doctor from the selected clinic.' });
+    if (!await Clinic.exists({ _id: clinicId, verificationStatus: 'verified' })) return send(res, 400, { error: 'That clinic is not available for appointment requests.' });
     const schedule = doctorSchedule(doctor._id, new Map([[doctor._id, await DoctorSchedule.findById(doctor._id).lean()]]));
     const clinicTimeError = validatePatientPreferredTime(preferredTime, schedule);
     if (clinicTimeError) return send(res, 400, { error: clinicTimeError });
     if (!originalMessage || originalMessage.length > 1200) return send(res, 400, { error: 'Add your original message (up to 1,200 characters).' });
-    if (!summary || summary.length > 500) return send(res, 400, { error: 'Add a summary of up to 500 characters.' });
-    if (req.body.summaryApproved !== true) return send(res, 400, { error: 'Review and approve the summary before sending your request.' });
+    if (summary.length > 500) return send(res, 400, { error: 'Keep the summary under 500 characters.' });
+    if (summary && req.body.summaryApproved !== true) return send(res, 400, { error: 'Review and approve the summary before sending your request.' });
     const appointment = await Appointment.create({ _id: crypto.randomUUID(), patientId: user.id, clinicId: doctor.clinicId, patientName, doctorId: doctor._id, doctorName: doctor.name, specialty: doctor.specialty, originalMessage, summary, preferredTime, scheduledAt: '', status: 'requested', createdAt: new Date().toISOString() });
     await addReceptionNotice(doctor.clinicId, `${patientName} requested an appointment.`, appointment._id);
     return send(res, 201, { appointment: plainDocument(appointment) });
