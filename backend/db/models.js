@@ -32,7 +32,10 @@ const appointmentSchema = new Schema({
   visitType: String,
   followUpOf: String,
   delayMinutes: Number,
-  delayUpdatedAt: String
+  delayUpdatedAt: String,
+  emailReminderOptIn: { type: Boolean, default: false },
+  reminderSentAt: String,
+  cancelledAt: String
 }, { strict: false, versionKey: false });
 
 const scheduleSchema = new Schema({
@@ -40,6 +43,20 @@ const scheduleSchema = new Schema({
   days: { type: [Number], default: [1, 2, 3, 4, 5] },
   startTime: { type: String, default: '09:00' },
   endTime: { type: String, default: '17:00' }
+}, { versionKey: false });
+
+const walkInQueueSchema = new Schema({
+  _id: { type: String, required: true },
+  clinicId: { type: String, required: true, index: true },
+  doctorId: { type: String, required: true, index: true },
+  doctorName: { type: String, required: true },
+  patientName: { type: String, required: true },
+  queueDate: { type: String, required: true, index: true },
+  queueNumber: { type: Number, required: true },
+  status: { type: String, enum: ['waiting', 'in_service', 'completed', 'cancelled'], default: 'waiting', index: true },
+  createdAt: { type: String, required: true },
+  startedAt: String,
+  completedAt: String
 }, { versionKey: false });
 
 const notificationSchema = new Schema({
@@ -96,6 +113,7 @@ module.exports = {
   User: mongoose.models.CarePathUser || mongoose.model('CarePathUser', userSchema),
   Appointment: mongoose.models.CarePathAppointment || mongoose.model('CarePathAppointment', appointmentSchema),
   DoctorSchedule: mongoose.models.CarePathDoctorSchedule || mongoose.model('CarePathDoctorSchedule', scheduleSchema),
+  WalkInQueue: mongoose.models.CarePathWalkInQueue || mongoose.model('CarePathWalkInQueue', walkInQueueSchema),
   Notification: mongoose.models.CarePathNotification || mongoose.model('CarePathNotification', notificationSchema),
   Session: mongoose.models.CarePathSession || mongoose.model('CarePathSession', sessionSchema),
   Clinic: mongoose.models.CarePathClinic || mongoose.model('CarePathClinic', clinicSchema)

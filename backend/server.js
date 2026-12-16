@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const connectDB = require('./db/db');
-const { User, Appointment, DoctorSchedule, Notification, Session, Clinic } = require('./db/models');
+const { User, Appointment, DoctorSchedule, WalkInQueue, Notification, Session, Clinic } = require('./db/models');
 
 const ROOT = path.join(__dirname, '..');
 const FRONTEND = path.join(ROOT, 'frontend');
@@ -173,6 +173,68 @@ async function addAdminNotice(message) {
 async function addReceptionNotice(clinicId, message, appointmentId) {
   const staff = await User.find({ clinicId, role: { $in: ['owner', 'receptionist'] }, active: { $ne: false } }).select('_id').lean();
   await Promise.all(staff.map(user => addNotice(user._id, message, appointmentId)));
+}
+function appointmentDateLabel(value) {
+  return new Intl.DateTimeFormat('en-IN', { dateStyle: 'full', timeStyle: 'short', timeZone: 'Asia/Kolkata' }).format(new Date(value));
+}
+function escapeEmailHtml(value) {
+  return String(value || '').replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[character]));
+}
+async function sendAppointmentReminderEmail(appointment) {
+  const apiKey = String(process.env.RESEND_API_KEY || '').trim();
+  const from = String(process.env.CAREPATH_FROM_EMAIL || '').trim();
+  if (!apiKey || !from) return false;
+  const [patient, clinic] = await Promise.all([
+    User.findOne({ _id: appointment.patientId, role: 'patient', active: { $ne: false } }).select('name email').lean(),
+    Clinic.findById(appointment.clinicId).select('name').lean()
+  ]);
+  if (!patient?.email) return false;
+  const clinicName = clinic?.name || 'your clinic';
+  const appointmentTime = appointmentDateLabel(appointment.scheduledAt);
+  const text = `Hi ${patient.name}, this is a reminder of your appointment at ${clinicName} with ${appointment.doctorName} on ${appointmentTime}. Sign in to CarePath if you need to cancel or reschedule.`;
+  const html = `<p>Hi ${escapeEmailHtml(patient.name)},</p><p>This is a reminder of your appointment at <strong>${escapeEmailHtml(clinicName)}</strong> with ${escapeEmailHtml(appointment.doctorName)}.</p><p><strong>${escapeEmailHtml(appointmentTime)}</strong></p><p>Sign in to CarePath if you need to cancel or reschedule.</p>`;
+  const response = await fetch('https://api.resend.com/emails', {
+    method: 'POST', signal: AbortSignal.timeout(10000),
+    headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ from, to: [patient.email], subject: `Appointment reminder · ${clinicName}`, text, html })
+  });
+  if (!response.ok) {
+    console.error('Appointment reminder email delivery failed with status:', response.status);
+    return false;
+  }
+  return true;
+}
+let reminderSweepRunning = false;
+let reminderWorkerStarted = false;
+async function sendDueAppointmentReminders() {
+  if (reminderSweepRunning || !process.env.RESEND_API_KEY || !process.env.CAREPATH_FROM_EMAIL) return;
+  reminderSweepRunning = true;
+  try {
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const dueBy = new Date(now.getTime() + 24 * 60 * 60 * 1000).toISOString();
+    const appointments = await Appointment.find({
+      status: { $in: ['confirmed', 'rescheduled'] }, visitStatus: { $ne: 'completed' }, emailReminderOptIn: true,
+      scheduledAt: { $gt: nowIso, $lte: dueBy }, reminderSentAt: { $exists: false }
+    }).sort({ scheduledAt: 1 }).limit(100).lean();
+    for (const appointment of appointments) {
+      try {
+        const sent = await sendAppointmentReminderEmail(appointment);
+        if (sent) await Appointment.updateOne({ _id: appointment._id, scheduledAt: appointment.scheduledAt, status: { $in: ['confirmed', 'rescheduled'] }, reminderSentAt: { $exists: false } }, { $set: { reminderSentAt: new Date().toISOString() } });
+      } catch (error) { console.error('Appointment reminder email could not be sent:', error.name || 'Error'); }
+    }
+  } catch (error) { console.error('Appointment reminder check failed:', error.name || 'Error'); }
+  finally { reminderSweepRunning = false; }
+}
+function startAppointmentReminderWorker() {
+  if (reminderWorkerStarted) return;
+  reminderWorkerStarted = true;
+  if (!process.env.RESEND_API_KEY || !process.env.CAREPATH_FROM_EMAIL) {
+    console.warn('Email reminders are disabled until RESEND_API_KEY and CAREPATH_FROM_EMAIL are set in .env.');
+    return;
+  }
+  void sendDueAppointmentReminders();
+  setInterval(sendDueAppointmentReminders, 60 * 1000);
 }
 
 async function ensureDemoData() {
@@ -561,18 +623,22 @@ app.get('/api/dashboard', async (req, res, next) => {
     const filter = user.role === 'patient' ? { patientId: user.id } : user.role === 'doctor' ? { doctorId: user.id } : { clinicId: user.clinicId };
     const publicClinicIds = user.role === 'patient' ? await Clinic.find({ verificationStatus: 'verified' }).distinct('_id') : [];
     const doctorFilter = user.role === 'patient' ? { role: 'doctor', active: { $ne: false }, clinicId: { $in: publicClinicIds } } : { role: 'doctor', clinicId: user.clinicId, active: { $ne: false } };
-    const [appointmentDocs, notifications, doctors, schedulesList, clinic, clinicsList, staff] = await Promise.all([
+    const [appointmentDocs, notifications, doctors, schedulesList, clinic, clinicsList, staff, walkInQueue] = await Promise.all([
       Appointment.find(filter).sort({ createdAt: -1 }).lean(),
       Notification.find({ userId: user.id }).sort({ createdAt: -1 }).lean(),
       User.find(doctorFilter).sort({ name: 1 }).lean(),
       DoctorSchedule.find(user.role === 'patient' ? {} : { _id: { $in: await User.find(doctorFilter).distinct('_id') } }).lean(),
       user.clinicId ? Clinic.findById(user.clinicId).lean() : null,
       user.role === 'patient' ? Clinic.find({ verificationStatus: 'verified' }).lean() : [],
-      user.role === 'owner' ? User.find({ clinicId: user.clinicId, role: { $in: ['doctor', 'receptionist'] }, active: { $ne: false } }).sort({ role: 1, name: 1 }).lean() : []
+      user.role === 'owner' ? User.find({ clinicId: user.clinicId, role: { $in: ['doctor', 'receptionist'] }, active: { $ne: false } }).sort({ role: 1, name: 1 }).lean() : [],
+      ['owner', 'receptionist'].includes(user.role) ? WalkInQueue.find({ clinicId: user.clinicId }).sort({ queueDate: -1, queueNumber: 1 }).limit(300).lean() : []
     ]);
     const clinicNames = new Map(clinicsList.map(item => [item._id, item.name]));
     const appointments = appointmentDocs.map(item => {
       const value = plainDocument(item);
+      delete value.emailReminderOptIn;
+      delete value.reminderSentAt;
+      delete value.cancelledAt;
       if (user.role === 'receptionist' || user.role === 'owner') { delete value.originalMessage; delete value.summary; }
       return value;
     });
@@ -583,6 +649,7 @@ app.get('/api/dashboard', async (req, res, next) => {
       clinics: user.role === 'patient' ? clinicsList.map(item => ({ id: item._id, name: item.name, state: item.state, district: item.district })) : [],
       staff: staff.map(safeUser),
       schedules: Object.fromEntries(schedulesList.map(item => [item._id, { days: item.days, startTime: item.startTime, endTime: item.endTime }])),
+      walkInQueue: walkInQueue.map(plainDocument),
       clinic: clinic ? publicClinic(clinic) : null
     });
   } catch (error) { return next(error); }
@@ -633,6 +700,39 @@ app.post('/api/schedules', async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
+app.post('/api/walk-in-queue', async (req, res, next) => {
+  try {
+    const user = await authenticated(req, res, ['receptionist', 'owner']); if (!user) return;
+    const doctorId = String(req.body.doctorId || '');
+    const patientName = String(req.body.patientName || '').trim();
+    const queueDate = String(req.body.queueDate || '');
+    const doctor = await User.findOne({ _id: doctorId, role: 'doctor', clinicId: user.clinicId, active: { $ne: false } }).lean();
+    if (!doctor) return send(res, 400, { error: 'Choose a doctor from this clinic.' });
+    if (patientName.length < 2 || patientName.length > 100) return send(res, 400, { error: 'Enter the patient’s name (2–100 characters).' });
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(queueDate) || Number.isNaN(new Date(`${queueDate}T12:00:00`).getTime())) return send(res, 400, { error: 'Choose a valid queue date.' });
+    const queueNumber = await WalkInQueue.countDocuments({ clinicId: user.clinicId, doctorId, queueDate }) + 1;
+    const entry = await WalkInQueue.create({ _id: crypto.randomUUID(), clinicId: user.clinicId, doctorId, doctorName: doctor.name, patientName, queueDate, queueNumber, status: 'waiting', createdAt: new Date().toISOString() });
+    await addNotice(doctorId, `Walk-in ${patientName} joined your queue as #${queueNumber}.`, '');
+    return send(res, 201, { entry: plainDocument(entry) });
+  } catch (error) { return next(error); }
+});
+
+app.post('/api/walk-in-queue/:id/status', async (req, res, next) => {
+  try {
+    const user = await authenticated(req, res, ['receptionist', 'owner']); if (!user) return;
+    const entry = await WalkInQueue.findOne({ _id: req.params.id, clinicId: user.clinicId });
+    if (!entry) return send(res, 404, { error: 'Queue entry not found.' });
+    const nextStatus = String(req.body.status || '');
+    const allowed = entry.status === 'waiting' ? ['in_service', 'cancelled'] : entry.status === 'in_service' ? ['completed', 'waiting', 'cancelled'] : [];
+    if (!allowed.includes(nextStatus)) return send(res, 409, { error: 'This queue entry can no longer be updated.' });
+    entry.status = nextStatus;
+    if (nextStatus === 'in_service') entry.startedAt = new Date().toISOString();
+    if (nextStatus === 'completed') entry.completedAt = new Date().toISOString();
+    await entry.save();
+    return send(res, 200, { entry: plainDocument(entry) });
+  } catch (error) { return next(error); }
+});
+
 app.post('/api/appointments', async (req, res, next) => {
   try {
     const user = await authenticated(req, res, ['patient']); if (!user) return;
@@ -641,6 +741,7 @@ app.post('/api/appointments', async (req, res, next) => {
     const preferredTime = String(req.body.preferredTime || '').trim();
     const originalMessage = String(req.body.originalMessage || '').trim();
     const summary = String(req.body.approvedSummary || '').trim();
+    const emailReminderOptIn = req.body.emailReminderOptIn === true || req.body.emailReminderOptIn === 'true' || req.body.emailReminderOptIn === 'on';
     const doctor = await User.findOne({ _id: String(req.body.doctorId || ''), clinicId, role: 'doctor', active: { $ne: false } }).lean();
     if (!patientName || patientName.length > 100) return send(res, 400, { error: 'Enter the patient’s full name (up to 100 characters).' });
     if (!preferredTime || !Number.isFinite(new Date(preferredTime).getTime()) || new Date(preferredTime).getTime() <= Date.now()) return send(res, 400, { error: 'Choose a valid future preferred date and time.' });
@@ -653,12 +754,61 @@ app.post('/api/appointments', async (req, res, next) => {
     if (!originalMessage || originalMessage.length > 1200) return send(res, 400, { error: 'Add your original message (up to 1,200 characters).' });
     if (summary.length > 500) return send(res, 400, { error: 'Keep the summary under 500 characters.' });
     if (summary && req.body.summaryApproved !== true) return send(res, 400, { error: 'Review and approve the summary before sending your request.' });
-    const appointment = await Appointment.create({ _id: crypto.randomUUID(), patientId: user.id, clinicId: doctor.clinicId, patientName, doctorId: doctor._id, doctorName: doctor.name, specialty: doctor.specialty, originalMessage, summary, preferredTime, scheduledAt: '', status: 'requested', createdAt: new Date().toISOString() });
+    const appointment = await Appointment.create({ _id: crypto.randomUUID(), patientId: user.id, clinicId: doctor.clinicId, patientName, doctorId: doctor._id, doctorName: doctor.name, specialty: doctor.specialty, originalMessage, summary, preferredTime, scheduledAt: '', status: 'requested', createdAt: new Date().toISOString(), emailReminderOptIn });
     await Promise.all([
       addReceptionNotice(doctor.clinicId, `${patientName} requested an appointment.`, appointment._id),
       addNotice(doctor._id, `${patientName} requested an appointment with you.`, appointment._id)
     ]);
     return send(res, 201, { appointment: plainDocument(appointment) });
+  } catch (error) { return next(error); }
+});
+
+app.post('/api/appointments/:id/patient-reschedule', async (req, res, next) => {
+  try {
+    const user = await authenticated(req, res, ['patient']); if (!user) return;
+    const appointment = await Appointment.findOne({ _id: req.params.id, patientId: user.id });
+    if (!appointment) return send(res, 404, { error: 'Appointment not found.' });
+    if (!appointment.scheduledAt || !['confirmed', 'rescheduled'].includes(appointment.status) || appointment.visitStatus === 'completed' || new Date(appointment.scheduledAt) <= new Date()) return send(res, 409, { error: 'Only a future, active appointment can be rescheduled.' });
+    const scheduledAt = String(req.body.scheduledAt || '');
+    if (!scheduledAt || !Number.isFinite(new Date(scheduledAt).getTime())) return send(res, 400, { error: 'Choose a valid new appointment time.' });
+    const previousTime = appointment.scheduledAt;
+    if (new Date(scheduledAt).getTime() === new Date(previousTime).getTime()) return send(res, 400, { error: 'Choose a different appointment time.' });
+    const scheduleDoc = await DoctorSchedule.findById(appointment.doctorId).lean();
+    const slotError = await validateScheduleSlot(scheduledAt, appointment._id, appointment.doctorId, new Map(scheduleDoc ? [[appointment.doctorId, scheduleDoc]] : []));
+    if (slotError) return send(res, 409, { error: slotError });
+    appointment.scheduledAt = new Date(scheduledAt).toISOString();
+    appointment.status = 'rescheduled';
+    appointment.visitStatus = 'waiting';
+    appointment.reminderSentAt = undefined;
+    appointment.delayMinutes = undefined;
+    appointment.delayUpdatedAt = undefined;
+    await appointment.save();
+    const previousLabel = appointmentDateLabel(previousTime);
+    const newLabel = appointmentDateLabel(appointment.scheduledAt);
+    await Promise.all([
+      addNotice(appointment.patientId, `Your appointment has been rescheduled to ${newLabel}.`, appointment._id),
+      addNotice(appointment.doctorId, `${appointment.patientName} rescheduled their appointment from ${previousLabel} to ${newLabel}.`, appointment._id),
+      addReceptionNotice(appointment.clinicId, `${appointment.patientName} rescheduled their appointment with ${appointment.doctorName}.`, appointment._id)
+    ]);
+    return send(res, 200, { appointment: plainDocument(appointment) });
+  } catch (error) { return next(error); }
+});
+
+app.post('/api/appointments/:id/cancel', async (req, res, next) => {
+  try {
+    const user = await authenticated(req, res, ['patient']); if (!user) return;
+    const appointment = await Appointment.findOne({ _id: req.params.id, patientId: user.id });
+    if (!appointment) return send(res, 404, { error: 'Appointment not found.' });
+    if (!appointment.scheduledAt || !['confirmed', 'rescheduled'].includes(appointment.status) || appointment.visitStatus === 'completed' || new Date(appointment.scheduledAt) <= new Date()) return send(res, 409, { error: 'Only a future, active appointment can be cancelled.' });
+    appointment.status = 'cancelled';
+    appointment.cancelledAt = new Date().toISOString();
+    await appointment.save();
+    await Promise.all([
+      addNotice(appointment.patientId, `Your appointment with ${appointment.doctorName} has been cancelled.`, appointment._id),
+      addNotice(appointment.doctorId, `${appointment.patientName} cancelled their appointment.`, appointment._id),
+      addReceptionNotice(appointment.clinicId, `${appointment.patientName} cancelled their appointment with ${appointment.doctorName}.`, appointment._id)
+    ]);
+    return send(res, 200, { appointment: plainDocument(appointment) });
   } catch (error) { return next(error); }
 });
 
@@ -671,6 +821,7 @@ app.post('/api/appointments/:id/revisit', async (req, res, next) => {
     if (await Appointment.exists({ followUpOf: previous._id, status: { $in: ['requested', 'confirmed', 'rescheduled'] } })) return send(res, 409, { error: 'A revisit request is already active for this visit.' });
     const preferredTime = String(req.body.preferredTime || '').trim();
     const update = String(req.body.message || '').trim();
+    const emailReminderOptIn = req.body.emailReminderOptIn === true || req.body.emailReminderOptIn === 'true' || req.body.emailReminderOptIn === 'on';
     if (!preferredTime || !Number.isFinite(new Date(preferredTime).getTime()) || new Date(preferredTime).getTime() <= Date.now()) return send(res, 400, { error: 'Choose a valid future preferred date and time.' });
     const scheduleDoc = await DoctorSchedule.findById(previous.doctorId).lean();
     const schedule = scheduleDoc || { days: [1, 2, 3, 4, 5], startTime: '09:00', endTime: '17:00' };
@@ -680,7 +831,7 @@ app.post('/api/appointments/:id/revisit', async (req, res, next) => {
     const appointment = await Appointment.create({
       _id: crypto.randomUUID(), patientId: user.id, clinicId: previous.clinicId, patientName: previous.patientName, doctorId: previous.doctorId,
       doctorName: previous.doctorName, specialty: previous.specialty, originalMessage: update ? `${previous.originalMessage}\n\nPatient update since last visit: ${update}` : previous.originalMessage,
-      summary: previous.summary, preferredTime, scheduledAt: '', status: 'requested', createdAt: new Date().toISOString(), visitType: 'follow-up', followUpOf: previous._id
+      summary: previous.summary, preferredTime, scheduledAt: '', status: 'requested', createdAt: new Date().toISOString(), visitType: 'follow-up', followUpOf: previous._id, emailReminderOptIn
     });
     await Promise.all([
       addReceptionNotice(previous.clinicId, `${previous.patientName} requested a revisit with ${previous.doctorName}.`, appointment._id),
@@ -710,6 +861,7 @@ async function saveAppointmentBooking(req, res, next, isReschedule) {
     const user = await authenticated(req, res, ['receptionist', 'owner']); if (!user) return;
     const appointment = await Appointment.findById(req.params.id);
     if (!appointment || appointment.clinicId !== user.clinicId) return send(res, 404, { error: 'Appointment not found.' });
+    if (isReschedule ? !['confirmed', 'rescheduled'].includes(appointment.status) : appointment.status !== 'requested') return send(res, 409, { error: 'This appointment can no longer be booked or rescheduled.' });
     if (!req.body.scheduledAt) return send(res, 400, { error: isReschedule ? 'Choose a new appointment time.' : 'Choose an appointment time.' });
     const scheduleDoc = await DoctorSchedule.findById(appointment.doctorId).lean();
     const schedules = new Map(scheduleDoc ? [[appointment.doctorId, scheduleDoc]] : []);
@@ -718,6 +870,9 @@ async function saveAppointmentBooking(req, res, next, isReschedule) {
     appointment.scheduledAt = new Date(req.body.scheduledAt).toISOString();
     appointment.status = isReschedule ? 'rescheduled' : 'confirmed';
     appointment.visitStatus = isReschedule ? 'waiting' : (appointment.visitStatus || 'waiting');
+    appointment.reminderSentAt = undefined;
+    appointment.delayMinutes = undefined;
+    appointment.delayUpdatedAt = undefined;
     await appointment.save();
     const time = new Date(appointment.scheduledAt).toLocaleString();
     const patientMessage = isReschedule ? `Your appointment time has changed. New time: ${time}. Please contact reception if this does not work for you.` : `Your appointment is booked for ${time}.`;
@@ -780,6 +935,7 @@ async function start() {
     await Promise.all([User.init(), Appointment.init(), DoctorSchedule.init(), Notification.init(), Session.init(), Clinic.init()]);
     await ensureDemoData();
     await ensurePlatformAdmin();
+    startAppointmentReminderWorker();
   } catch (error) {
     // Keep the two local pages available for development even if Atlas is down.
     // Database-backed sign-in and clinic data remain unavailable until it reconnects.

@@ -9,7 +9,7 @@ const demo = {
 const indianRegions = ['Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 'Chhattisgarh', 'Goa', 'Gujarat', 'Haryana', 'Himachal Pradesh', 'Jharkhand', 'Karnataka', 'Kerala', 'Madhya Pradesh', 'Maharashtra', 'Manipur', 'Meghalaya', 'Mizoram', 'Nagaland', 'Odisha', 'Punjab', 'Rajasthan', 'Sikkim', 'Tamil Nadu', 'Telangana', 'Tripura', 'Uttar Pradesh', 'Uttarakhand', 'West Bengal', 'Andaman and Nicobar Islands', 'Chandigarh', 'Dadra and Nagar Haveli and Daman and Diu', 'Delhi', 'Jammu and Kashmir', 'Ladakh', 'Lakshadweep', 'Puducherry'];
 let activeRole = 'patient';
 let authMode = 'choose';
-let dashboardData = { appointments: [], notifications: [], clinics: [], doctors: [], schedules: {} };
+let dashboardData = { appointments: [], notifications: [], clinics: [], doctors: [], schedules: {}, walkInQueue: [] };
 let currentUser = null;
 let currentView = 'login';
 let notificationOutsideHandlerBound = false;
@@ -137,7 +137,8 @@ function appointmentCard(a, mode) {
   const otherName = mode === 'doctor' ? a.patientName : a.doctorName;
   const primaryLabel = mode === 'doctor' ? 'Patient' : 'Doctor';
   const secondaryName = mode === 'receptionist' ? `${a.patientName}${a.followUpOf ? ' · Revisit' : ''} · ${doctorSpecialty(a.doctorId, a.specialty)}` : mode === 'patient' ? doctorSpecialty(a.doctorId, a.specialty) : a.followUpOf ? `Revisit · ${doctorSpecialty(a.doctorId, a.specialty)}` : `Visit summary ready · ${doctorSpecialty(a.doctorId, a.specialty)}`;
-  const action = mode === 'receptionist' && a.status !== 'completed' && a.visitStatus !== 'completed' ? `<div class="actions">${a.scheduledAt ? `<button class="secondary" data-delay="${esc(a.id)}">Notify delay</button>` : `<button class="secondary" data-book="${esc(a.id)}">Book time</button>`}</div>` : mode === 'doctor' && a.scheduledAt && ['confirmed', 'rescheduled'].includes(a.status) && a.visitStatus !== 'completed' ? `<div class="actions"><button class="secondary" data-save-visit-status="${esc(a.id)}">Mark completed</button></div>` : '';
+  const patientCanManage = mode === 'patient' && a.scheduledAt && new Date(a.scheduledAt) > new Date() && ['confirmed', 'rescheduled'].includes(a.status) && a.visitStatus !== 'completed';
+  const action = patientCanManage ? `<div class="actions"><button class="secondary" data-patient-reschedule="${esc(a.id)}">Reschedule</button><button class="secondary patient-cancel" data-patient-cancel="${esc(a.id)}">Cancel</button></div>` : mode === 'receptionist' && a.status === 'requested' ? `<div class="actions"><button class="secondary" data-book="${esc(a.id)}">Book time</button></div>` : mode === 'receptionist' && a.scheduledAt && ['confirmed', 'rescheduled'].includes(a.status) && a.visitStatus !== 'completed' ? `<div class="actions"><button class="secondary" data-delay="${esc(a.id)}">Notify delay</button></div>` : mode === 'doctor' && a.scheduledAt && ['confirmed', 'rescheduled'].includes(a.status) && a.visitStatus !== 'completed' ? `<div class="actions"><button class="secondary" data-save-visit-status="${esc(a.id)}">Mark completed</button></div>` : '';
   const delayInfo = a.delayMinutes ? `<div class="delay-alert">Reception update: about ${esc(a.delayMinutes)} minutes behind</div>` : '';
   const noteContent = mode === 'receptionist' ? `<div class="summary-box">Private to patient and doctor</div>` : `<div class="summary-box"><strong>Original note</strong><br>${esc(a.originalMessage || a.summary)}</div>${a.summary ? `<div class="summary-box approved-summary"><strong>Patient-reviewed summary</strong><br>${esc(a.summary)}</div>` : ''}${delayInfo}`;
   return `<article class="appointment"><div><div class="icon-label">${primaryLabel}</div><div class="${mode === 'doctor' ? 'patient-name' : 'doctor-name'}">${esc(otherName)}</div><div class="summary-line">${esc(secondaryName)}</div></div><div><div class="icon-label">Appointment</div><div class="appointment-meta">${esc(fmtDate(a.scheduledAt || a.preferredTime))}</div><div style="margin-top:7px">${statusText(a.status)}${a.scheduledAt ? `<div class="visit-status-line"><span class="icon-label">Visit status</span>${visitStatusMarkup(a.visitStatus || 'waiting')}</div>` : ''}</div></div><div><div class="icon-label">${mode === 'receptionist' ? 'Care note' : 'Visit notes'}</div>${noteContent}</div>${action}</article>`;
@@ -319,6 +320,43 @@ function receptionistDoctorBookingsMarkup(appts) {
   const bookings = appts.filter(appointment => appointment.doctorId === doctor.id && appointment.scheduledAt && ['confirmed', 'rescheduled'].includes(appointment.status)).sort((a, b) => new Date(a.scheduledAt) - new Date(b.scheduledAt));
   return `<section class="panel"><div class="panel-top"><div><h2>${esc(doctor.name)} · ${esc(doctor.specialty || 'Specialty not set')}</h2></div><span class="panel-note">${bookings.length} booked</span></div>${bookings.length ? bookings.map(appointment => appointmentCard(appointment, 'receptionist')).join('') : `<div class="empty-state"><strong>No confirmed appointments for this doctor</strong>Booked visits for other doctors appear when you switch the timetable above.</div>`}</section>`;
 }
+function walkInEstimateMap(doctorId, dateKey) {
+  const doctor = dashboardData.doctors.find(item => item.id === doctorId);
+  const schedule = dashboardData.schedules?.[doctorId] || { days: [1, 2, 3, 4, 5], startTime: '09:00', endTime: '17:00' };
+  const bookings = dashboardData.appointments.filter(item => item.doctorId === doctorId && item.scheduledAt && ['confirmed', 'rescheduled'].includes(item.status) && item.visitStatus !== 'completed');
+  const activeQueue = (dashboardData.walkInQueue || []).filter(item => item.doctorId === doctorId && item.queueDate === dateKey && ['waiting', 'in_service'].includes(item.status)).sort((a, b) => a.queueNumber - b.queueNumber);
+  const estimates = new Map();
+  activeQueue.filter(item => item.status === 'in_service').forEach(item => estimates.set(item.id, 'In service now'));
+  const now = new Date();
+  const startDay = new Date(`${dateKey}T12:00:00`);
+  const openSlots = [];
+  for (let dayOffset = 0; dayOffset < 14 && openSlots.length < activeQueue.length + 1; dayOffset += 1) {
+    const day = new Date(startDay); day.setDate(day.getDate() + dayOffset);
+    if (!(schedule.days || []).includes(day.getDay())) continue;
+    const key = localDayKey(day);
+    for (let minutes = timeToMinutes(schedule.startTime); minutes + 30 <= timeToMinutes(schedule.endTime); minutes += 30) {
+      const slot = new Date(`${key}T${String(Math.floor(minutes / 60)).padStart(2, '0')}:${String(minutes % 60).padStart(2, '0')}`);
+      if (slot < now) continue;
+      const booked = bookings.some(item => Math.abs(new Date(item.scheduledAt) - slot) < 30 * 60 * 1000);
+      if (!booked) openSlots.push(slot);
+    }
+  }
+  const waiting = activeQueue.filter(item => item.status === 'waiting');
+  waiting.forEach((item, index) => {
+    const estimate = openSlots[index];
+    estimates.set(item.id, estimate ? new Intl.DateTimeFormat(i18n.locale, { weekday: 'short', hour: 'numeric', minute: '2-digit' }).format(estimate) : 'No open slot in the next 14 days');
+  });
+  return { doctor, schedule, activeQueue, estimates, openCount: openSlots.length };
+}
+function receptionistWalkInQueueMarkup() {
+  const now = new Date();
+  const dateKey = localDayKey(now);
+  const { doctor, activeQueue, estimates, openCount } = walkInEstimateMap(timetableDoctorId, dateKey);
+  if (!doctor) return '';
+  const rows = activeQueue.length ? activeQueue.map(item => `<article class="walk-in-row"><div class="walk-in-number">#${item.queueNumber}</div><div class="walk-in-person"><strong>${esc(item.patientName)}</strong><span>${item.status === 'in_service' ? 'With doctor' : `Estimated: ${esc(estimates.get(item.id) || 'Checking…')}`}</span></div><div class="walk-in-actions">${item.status === 'waiting' ? `<button class="secondary" data-queue-action="in_service" data-queue-id="${esc(item.id)}">Start visit</button><button class="quiet" data-queue-action="cancelled" data-queue-id="${esc(item.id)}">Remove</button>` : `<button class="secondary" data-queue-action="completed" data-queue-id="${esc(item.id)}">Complete</button>`}</div></article>`).join('') : `<div class="empty-state"><strong>No walk-ins waiting</strong>Add a patient to see their queue number and the next open time for ${esc(doctor.name)}.</div>`;
+  const waitingCount = activeQueue.filter(item => item.status === 'waiting').length;
+  return `<section class="panel walk-in-panel"><div class="panel-top"><div><div class="icon-label">WALK-IN QUEUE</div><h2>${esc(doctor.name)} · ${esc(doctor.specialty || 'Specialty not set')}</h2><p class="panel-note">${waitingCount} waiting · ${openCount} open timetable slots on or after this date</p></div><span class="panel-note">${esc(dateKey)}</span></div><form id="walk-in-form" class="walk-in-form"><div class="field"><label for="walk-in-name">Patient name</label><input id="walk-in-name" name="patientName" maxlength="100" minlength="2" placeholder="Enter walk-in patient’s name" required></div><button class="primary" type="submit">Add to queue</button></form><div class="walk-in-list">${rows}</div><p class="field-hint">Wait estimates use this doctor’s timetable and skip already booked appointments. Each queue turn uses one 30-minute open slot.</p></section>`;
+}
 function renderDashboard() {
   currentView = 'dashboard';
   const role = currentUser.role;
@@ -332,6 +370,7 @@ function renderDashboard() {
     ${role === 'owner' ? ownerTeamMarkup() : ''}
     ${clinicStaff ? receptionistRequestsMarkup(appts) : ''}
     ${clinicStaff ? receptionistScheduleMarkup(appts) : ''}
+    ${clinicStaff ? receptionistWalkInQueueMarkup() : ''}
     ${clinicStaff ? receptionistDoctorBookingsMarkup(appts) : ['owner', 'patient'].includes(role) ? (role === 'patient' ? `<section class="panel"><div class="panel-top"><h2>My appointments</h2><span class="panel-note">${appts.length} total</span></div>${appts.length ? appts.map(a => appointmentCard(a, role)).join('') : `<div class="empty-state"><strong>Your next step starts here</strong>Request an appointment and share a short note for your doctor.</div>`}</section>` : '') : `<section class="panel"><div class="panel-top"><h2>Patient appointments</h2><span class="panel-note">${appts.length} total</span></div>${appts.length ? appts.map(a => appointmentCard(a, role)).join('') : `<div class="empty-state"><strong>No appointments yet</strong>New patient appointment requests will appear here.</div>`}</section>`}
     <p class="helper" style="text-align:center;margin-top:22px">CarePath · Thoughtful care, better connected.</p></section>`;
   i18n.apply(app);
@@ -358,9 +397,23 @@ function renderDashboard() {
   }
   document.querySelectorAll('[data-save-visit-status]').forEach(button => button.addEventListener('click', async () => { const card = button.closest('.appointment'); const visitStatus = 'completed'; button.disabled = true; try { const result = await api(`/api/appointments/${button.dataset.saveVisitStatus}/visit-status`, { method: 'POST', body: JSON.stringify({ visitStatus }) }); await loadDashboard(); toast(result.changed ? 'Visit status updated; patient notified.' : 'Visit status saved.'); } catch (error) { button.disabled = false; toast(error.message); } }));
   document.querySelectorAll('[data-book]').forEach(button => button.addEventListener('click', () => openBooking(button.dataset.book)));
+  document.querySelectorAll('[data-patient-reschedule]').forEach(button => button.addEventListener('click', () => openPatientReschedule(button.dataset.patientReschedule)));
+  document.querySelectorAll('[data-patient-cancel]').forEach(button => button.addEventListener('click', () => cancelPatientAppointment(button.dataset.patientCancel)));
   document.querySelectorAll('[data-delay]').forEach(button => button.addEventListener('click', () => openDelay(button.dataset.delay)));
   document.querySelector('#schedule-date')?.addEventListener('change', event => { if (event.target.value) { scheduleDate = event.target.value; renderDashboard(); } });
   document.querySelector('#timetable-doctor')?.addEventListener('change', event => { timetableDoctorId = event.target.value; renderDashboard(); });
+  document.querySelector('#walk-in-form')?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const button = event.currentTarget.querySelector('button[type="submit"]'); button.disabled = true;
+    try { await api('/api/walk-in-queue', { method: 'POST', body: JSON.stringify({ patientName: form.get('patientName'), doctorId: timetableDoctorId, queueDate: localDayKey(new Date()) }) }); await loadDashboard(); toast('Walk-in added to the doctor’s queue.'); }
+    catch (error) { button.disabled = false; toast(error.message); }
+  });
+  document.querySelectorAll('[data-queue-action]').forEach(button => button.addEventListener('click', async () => {
+    button.disabled = true;
+    try { await api(`/api/walk-in-queue/${encodeURIComponent(button.dataset.queueId)}/status`, { method: 'POST', body: JSON.stringify({ status: button.dataset.queueAction }) }); await loadDashboard(); }
+    catch (error) { button.disabled = false; toast(error.message); }
+  }));
   document.querySelector('#save-schedule')?.addEventListener('click', async event => {
     const button = event.currentTarget; button.disabled = true;
     const days = [...document.querySelectorAll('[data-workday]:checked')].map(input => Number(input.dataset.workday));
@@ -471,23 +524,61 @@ function openBooking(id) {
   document.querySelector('#modal').addEventListener('click', event => { if (event.target.id === 'modal') event.target.remove(); });
   document.querySelector('#booking-form').addEventListener('submit', async event => { event.preventDefault(); const when = new FormData(event.currentTarget).get('scheduledAt'); try { await api(`/api/appointments/${id}/${isReschedule ? 'reschedule' : 'book'}`, { method: 'POST', body: JSON.stringify({ scheduledAt: new Date(when).toISOString() }) }); document.querySelector('#modal').remove(); toast(isReschedule ? 'Appointment updated and patient notified.' : isFollowUp ? 'Revisit booked and patient notified.' : 'Appointment booked and patient notified.'); await loadDashboard(); } catch (error) { toast(error.message); } });
 }
+function openPatientReschedule(id) {
+  const appointment = dashboardData.appointments.find(item => item.id === id);
+  if (!appointment || !appointment.scheduledAt || !['confirmed', 'rescheduled'].includes(appointment.status) || new Date(appointment.scheduledAt) <= new Date()) return;
+  const minimum = nextHalfHourLocal();
+  const schedule = dashboardData.schedules?.[appointment.doctorId] || { days: [1, 2, 3, 4, 5], startTime: '09:00', endTime: '17:00' };
+  const availableDays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].filter((_, day) => (schedule.days || []).includes(day)).join(', ');
+  app.insertAdjacentHTML('beforeend', `<div class="modal-backdrop" id="patient-reschedule-modal"><section class="modal-card"><div class="panel-top"><h2>Reschedule appointment</h2><button class="quiet" id="close-patient-reschedule" aria-label="Close">✕</button></div><p class="helper"><strong>${esc(appointment.doctorName)}</strong> · Current time: ${esc(fmtDate(appointment.scheduledAt))}</p><form id="patient-reschedule-form"><div class="field"><label for="patient-reschedule-time">New appointment time</label><input id="patient-reschedule-time" name="scheduledAt" type="datetime-local" min="${minimum}" step="1800" required><div class="field-hint">Available ${esc(availableDays || 'no days')} · ${esc(schedule.startTime)}–${esc(schedule.endTime)}. The selected slot will be checked before saving.</div></div><button class="primary wide" type="submit">Save new time</button></form></section></div>`);
+  const modal = document.querySelector('#patient-reschedule-modal');
+  document.querySelector('#close-patient-reschedule').addEventListener('click', () => modal.remove());
+  modal.addEventListener('click', event => { if (event.target === modal) modal.remove(); });
+  document.querySelector('#patient-reschedule-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const timeInput = event.currentTarget.querySelector('#patient-reschedule-time');
+    if (!validateClinicPreferenceInput(timeInput, appointment.doctorId)) { timeInput.reportValidity(); return; }
+    const button = event.currentTarget.querySelector('button[type="submit"]');
+    button.disabled = true;
+    try {
+      await api(`/api/appointments/${encodeURIComponent(id)}/patient-reschedule`, { method: 'POST', body: JSON.stringify({ scheduledAt: new Date(timeInput.value).toISOString() }) });
+      modal.remove();
+      await loadDashboard();
+      toast('Appointment rescheduled. The clinic and doctor have been notified.');
+    } catch (error) { button.disabled = false; toast(error.message); }
+  });
+}
+async function cancelPatientAppointment(id) {
+  const appointment = dashboardData.appointments.find(item => item.id === id);
+  if (!appointment || !window.confirm(`Cancel your appointment with ${appointment.doctorName} on ${fmtDate(appointment.scheduledAt)}?`)) return;
+  try {
+    await api(`/api/appointments/${encodeURIComponent(id)}/cancel`, { method: 'POST', body: '{}' });
+    await loadDashboard();
+    toast('Appointment cancelled. The clinic and doctor have been notified.');
+  } catch (error) { toast(error.message); }
+}
 function openRevisit(id) {
   const appointment = dashboardData.appointments.find(a => a.id === id);
   if (!appointment || !appointment.scheduledAt || new Date(appointment.scheduledAt) >= new Date()) return;
   const minimum = nextHalfHourLocal();
   const schedule = dashboardData.schedules?.[appointment.doctorId] || { startTime: '09:00', endTime: '17:00' };
   app.insertAdjacentHTML('beforeend', `<div class="modal-backdrop" id="revisit-modal"><section class="modal-card"><div class="panel-top"><h2>Request a revisit</h2><button class="quiet" id="close-revisit" aria-label="Close">✕</button></div><p class="helper">Your doctor and previous visit details will carry over, so you only need to choose a preferred time.</p><p class="helper"><strong>${esc(appointment.doctorName)}</strong> · Previous visit ${esc(fmtDate(appointment.scheduledAt))}</p><form id="revisit-form"><div class="field"><label for="revisitTime">Preferred date and time</label><input id="revisitTime" name="preferredTime" type="datetime-local" min="${minimum}" step="1800" required><div class="field-hint">Clinic hours are 9:00 AM–5:00 PM; the last appointment starts at 4:30 PM.</div></div><div class="field"><label for="revisitUpdate">Anything new to tell the doctor? <span class="optional">Optional</span></label><textarea id="revisitUpdate" name="message" maxlength="1200" placeholder="Add a short update since your last visit…"></textarea></div><button class="primary wide" type="submit">Send revisit request</button></form></section></div>`);
+  document.querySelector('#revisit-form button[type="submit"]')?.insertAdjacentHTML('beforebegin', '<label class="summary-approval full"><input type="checkbox" name="emailReminderOptIn" value="true"><span>Email me a reminder before a confirmed visit <span class="optional">(Optional)</span></span></label>');
   const daysLabel = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].filter((_, day) => (schedule.days || []).includes(day)).join(', ');
   document.querySelector('#revisit-form .field-hint').textContent = `Available ${daysLabel || 'no days'} · ${schedule.startTime}–${schedule.endTime}.`;
   document.querySelector('#close-revisit').addEventListener('click', () => document.querySelector('#revisit-modal').remove());
   document.querySelector('#revisit-modal').addEventListener('click', event => { if (event.target.id === 'revisit-modal') event.target.remove(); });
-  document.querySelector('#revisit-form').addEventListener('submit', async event => { event.preventDefault(); const timeInput = event.currentTarget.querySelector('#revisitTime'); if (!validateClinicPreferenceInput(timeInput, appointment.doctorId)) { timeInput.reportValidity(); return; } const form = new FormData(event.currentTarget); try { await api(`/api/appointments/${id}/revisit`, { method: 'POST', body: JSON.stringify({ preferredTime: form.get('preferredTime'), message: form.get('message') }) }); document.querySelector('#revisit-modal').remove(); toast('Revisit request sent to reception.'); await loadDashboard(); } catch (error) { toast(error.message); } });
+  document.querySelector('#revisit-form').addEventListener('submit', async event => { event.preventDefault(); const timeInput = event.currentTarget.querySelector('#revisitTime'); if (!validateClinicPreferenceInput(timeInput, appointment.doctorId)) { timeInput.reportValidity(); return; } const form = new FormData(event.currentTarget); try { await api(`/api/appointments/${id}/revisit`, { method: 'POST', body: JSON.stringify({ preferredTime: form.get('preferredTime'), message: form.get('message'), emailReminderOptIn: form.get('emailReminderOptIn') === 'true' }) }); document.querySelector('#revisit-modal').remove(); toast('Revisit request sent to reception.'); await loadDashboard(); } catch (error) { toast(error.message); } });
 }
 function bindPatientRequestForm() {
   const form = document.querySelector('#request-form');
   const clinicSelect = form?.querySelector('#clinicId');
   const doctorSelect = form?.querySelector('#doctorId');
   const patientNameInput = form?.querySelector('#patientName');
+  const reminderOptIn = document.createElement('label');
+  reminderOptIn.className = 'summary-approval full';
+  reminderOptIn.innerHTML = '<input type="checkbox" name="emailReminderOptIn" value="true"><span>Email me a reminder before a confirmed appointment <span class="optional">(Optional)</span></span>';
+  form?.querySelector('#originalMessage')?.closest('.field')?.after(reminderOptIn);
   if (patientNameInput && currentUser?.name) {
     patientNameInput.value = currentUser.name;
     const hint = document.createElement('div');
@@ -566,7 +657,7 @@ async function refreshStaffDashboard() {
   if (['INPUT', 'SELECT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
   try {
     const latest = await api('/api/dashboard');
-    if (JSON.stringify(latest.appointments || []) !== JSON.stringify(dashboardData.appointments || [])) {
+    if (JSON.stringify([latest.appointments || [], latest.walkInQueue || []]) !== JSON.stringify([dashboardData.appointments || [], dashboardData.walkInQueue || []])) {
       dashboardData = latest;
       renderDashboard();
     }
