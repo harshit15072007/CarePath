@@ -972,6 +972,38 @@ app.post('/api/appointments/:id/delay', async (req, res, next) => {
   } catch (error) { return next(error); }
 });
 
+app.post('/api/appointments/delay-next-three', async (req, res, next) => {
+  try {
+    const user = await authenticated(req, res, ['receptionist', 'owner']); if (!user) return;
+    const doctorId = String(req.body.doctorId || '');
+    const doctor = await User.findOne({ _id: doctorId, role: 'doctor', clinicId: user.clinicId, active: { $ne: false } }).lean();
+    if (!doctor) return send(res, 400, { error: 'Choose a doctor from this clinic.' });
+    const delayMinutes = Number(req.body.delayMinutes);
+    const message = String(req.body.message || '').trim();
+    if (!Number.isInteger(delayMinutes) || delayMinutes < 5 || delayMinutes > 240) return send(res, 400, { error: 'Choose a delay between 5 and 240 minutes.' });
+    if (message.length > 200) return send(res, 400, { error: 'Keep the message under 200 characters.' });
+    const now = new Date().toISOString();
+    const appointments = await Appointment.find({
+      clinicId: user.clinicId,
+      doctorId,
+      scheduledAt: { $gt: now },
+      status: { $in: ['confirmed', 'rescheduled'] },
+      visitStatus: { $ne: 'completed' }
+    }).sort({ scheduledAt: 1 }).limit(3);
+    if (!appointments.length) return send(res, 409, { error: 'There are no upcoming appointments for this doctor.' });
+    const updatedAt = new Date().toISOString();
+    const extra = message ? ` Reception says: ${message}` : '';
+    await Promise.all(appointments.map(async appointment => {
+      appointment.delayMinutes = delayMinutes;
+      appointment.delayUpdatedAt = updatedAt;
+      await appointment.save();
+      await addNotice(appointment.patientId, `Your appointment is expected to start about ${delayMinutes} minutes later than planned. Your original booked time is unchanged.${extra}`, appointment._id);
+    }));
+    await addNotice(doctorId, `Reception sent a ${delayMinutes}-minute delay update to the next ${appointments.length} scheduled patient${appointments.length === 1 ? '' : 's'}.`, '');
+    return send(res, 200, { count: appointments.length, appointmentIds: appointments.map(appointment => appointment._id) });
+  } catch (error) { return next(error); }
+});
+
 app.post('/api/notifications/:id/read', async (req, res, next) => {
   try {
     const user = await authenticated(req, res, ['patient', 'owner', 'doctor', 'receptionist', 'admin']); if (!user) return;
