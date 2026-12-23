@@ -10,6 +10,7 @@ const indianRegions = ['Andhra Pradesh', 'Arunachal Pradesh', 'Assam', 'Bihar', 
 let activeRole = 'patient';
 let authMode = 'choose';
 let dashboardData = { appointments: [], notifications: [], clinics: [], doctors: [], schedules: {}, walkInQueue: [] };
+let priorityAssignmentCache = new Map();
 let currentUser = null;
 let currentView = 'login';
 let notificationOutsideHandlerBound = false;
@@ -138,10 +139,11 @@ function appointmentCard(a, mode) {
   const primaryLabel = mode === 'doctor' ? 'Patient' : 'Doctor';
   const secondaryName = mode === 'receptionist' ? `${a.patientName}${a.followUpOf ? ' · Revisit' : ''} · ${doctorSpecialty(a.doctorId, a.specialty)}` : mode === 'patient' ? doctorSpecialty(a.doctorId, a.specialty) : a.followUpOf ? `Revisit · ${doctorSpecialty(a.doctorId, a.specialty)}` : `Visit summary ready · ${doctorSpecialty(a.doctorId, a.specialty)}`;
   const patientCanManage = mode === 'patient' && a.scheduledAt && new Date(a.scheduledAt) > new Date() && ['confirmed', 'rescheduled'].includes(a.status) && a.visitStatus !== 'completed';
+  const firstComeSlot = mode === 'receptionist' && a.status === 'requested' ? findOpenTimeSuggestions(a, a.preferredTime)[0] : null;
   const action = patientCanManage ? `<div class="actions"><button class="secondary" data-patient-reschedule="${esc(a.id)}">Reschedule</button><button class="secondary patient-cancel" data-patient-cancel="${esc(a.id)}">Cancel</button></div>` : mode === 'receptionist' && a.status === 'requested' ? `<div class="actions"><button class="secondary" data-book="${esc(a.id)}">Book time</button></div>` : mode === 'receptionist' && a.scheduledAt && ['confirmed', 'rescheduled'].includes(a.status) && a.visitStatus !== 'completed' ? `<div class="actions"><button class="secondary" data-delay="${esc(a.id)}">Notify delay</button></div>` : mode === 'doctor' && a.scheduledAt && ['confirmed', 'rescheduled'].includes(a.status) && a.visitStatus !== 'completed' ? `<div class="actions"><button class="secondary" data-save-visit-status="${esc(a.id)}">Mark completed</button></div>` : '';
   const delayInfo = a.delayMinutes ? `<div class="delay-alert">Reception update: about ${esc(a.delayMinutes)} minutes behind</div>` : '';
   const noteContent = mode === 'receptionist' ? `<div class="summary-box">Private to patient and doctor</div>` : `<div class="summary-box"><strong>Original note</strong><br>${esc(a.originalMessage || a.summary)}</div>${a.summary ? `<div class="summary-box approved-summary"><strong>Patient-reviewed summary</strong><br>${esc(a.summary)}</div>` : ''}${delayInfo}`;
-  return `<article class="appointment"><div><div class="icon-label">${primaryLabel}</div><div class="${mode === 'doctor' ? 'patient-name' : 'doctor-name'}">${esc(otherName)}</div><div class="summary-line">${esc(secondaryName)}</div></div><div><div class="icon-label">Appointment</div><div class="appointment-meta">${esc(fmtDate(a.scheduledAt || a.preferredTime))}</div><div style="margin-top:7px">${statusText(a.status)}${a.scheduledAt ? `<div class="visit-status-line"><span class="icon-label">Visit status</span>${visitStatusMarkup(a.visitStatus || 'waiting')}</div>` : ''}</div></div><div><div class="icon-label">${mode === 'receptionist' ? 'Care note' : 'Visit notes'}</div>${noteContent}</div>${action}</article>`;
+  return `<article class="appointment"><div><div class="icon-label">${primaryLabel}</div><div class="${mode === 'doctor' ? 'patient-name' : 'doctor-name'}">${esc(otherName)}</div><div class="summary-line">${esc(secondaryName)}</div></div><div><div class="icon-label">Appointment</div><div class="appointment-meta">${esc(fmtDate(a.scheduledAt || a.preferredTime))}</div>${firstComeSlot ? `<div class="field-hint">Next by arrival order: ${esc(fmtDate(firstComeSlot.toISOString()))}</div>` : ''}<div style="margin-top:7px">${statusText(a.status)}${a.scheduledAt ? `<div class="visit-status-line"><span class="icon-label">Visit status</span>${visitStatusMarkup(a.visitStatus || 'waiting')}</div>` : ''}</div></div><div><div class="icon-label">${mode === 'receptionist' ? 'Care note' : 'Visit notes'}</div>${noteContent}</div>${action}</article>`;
 }
 function visitStatusMarkup(status) {
   const label = status === 'completed' ? 'Completed' : 'Waiting';
@@ -238,7 +240,8 @@ function receptionistScheduleMarkup(appts) {
   const workingDays = schedule.days || [1, 2, 3, 4, 5];
   const selectedDay = new Date(`${scheduleDate}T12:00:00`).getDay();
   const isWorkingDay = workingDays.includes(selectedDay);
-  const dayAppointments = appts.filter(a => a.doctorId === doctor.id && a.scheduledAt && localDayKey(a.scheduledAt) === scheduleDate);
+  const dayAppointments = appts.filter(a => a.doctorId === doctor.id && a.scheduledAt && ['confirmed', 'rescheduled'].includes(a.status) && localDayKey(a.scheduledAt) === scheduleDate);
+  const assignedItems = [...doctorPriorityAssignments(doctor.id).values()];
   const totalSlots = Math.max(0, (timeToMinutes(schedule.endTime) - timeToMinutes(schedule.startTime)) / 30);
   const slots = Array.from({ length: totalSlots }, (_, index) => {
     const minutes = timeToMinutes(schedule.startTime) + index * 30;
@@ -246,16 +249,18 @@ function receptionistScheduleMarkup(appts) {
     const minute = minutes % 60;
     const label = new Intl.DateTimeFormat(i18n.locale, { hour: 'numeric', minute: '2-digit' }).format(new Date(2000, 0, 1, hour, minute));
     const booking = dayAppointments.find(a => { const time = new Date(a.scheduledAt); return time.getHours() === hour && time.getMinutes() === minute; });
+    const queueHold = assignedItems.find(item => localDayKey(item.slot) === scheduleDate && item.slot.getHours() === hour && item.slot.getMinutes() === minute);
     const slotTime = new Date(`${scheduleDate}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`);
     const past = slotTime < new Date();
-    return `<div class="schedule-slot ${booking ? 'occupied' : !isWorkingDay || past ? 'past' : 'open'}"><time>${label}</time>${booking ? `<div class="slot-content"><strong>${esc(booking.patientName)}</strong><span>${esc(booking.status)}</span></div>` : `<div class="slot-content"><strong>${!isWorkingDay ? 'Doctor unavailable' : past ? 'Time passed' : 'Available'}</strong><span>${!isWorkingDay || past ? '—' : '30 min'}</span></div>`}</div>`;
+    return `<div class="schedule-slot ${booking || queueHold ? (queueHold && !booking ? 'priority-reserved' : 'occupied') : !isWorkingDay || past ? 'past' : 'open'}"><time>${label}</time>${booking ? `<div class="slot-content"><strong>${esc(booking.patientName)}</strong><span>${esc(booking.status)}</span></div>` : queueHold ? `<div class="slot-content"><strong>${esc(queueHold.kind === 'walk-in' ? `Walk-in · ${queueHold.patientName}` : `Pending · ${queueHold.patientName}`)}</strong><span>Arrival order</span></div>` : `<div class="slot-content"><strong>${!isWorkingDay ? 'Doctor unavailable' : past ? 'Time passed' : 'Available'}</strong><span>${!isWorkingDay || past ? '—' : '30 min'}</span></div>`}</div>`;
   }).join('');
   const occupied = dayAppointments.length;
   const futureBooked = dayAppointments.filter(a => new Date(a.scheduledAt) >= new Date()).length;
-  const available = isWorkingDay ? Math.max(0, totalSlots - slotsPastCount(scheduleDate, schedule.startTime, schedule.endTime) - futureBooked) : 0;
+  const priorityCount = assignedItems.filter(item => localDayKey(item.slot) === scheduleDate).length;
+  const available = isWorkingDay ? Math.max(0, totalSlots - slotsPastCount(scheduleDate, schedule.startTime, schedule.endTime) - futureBooked - priorityCount) : 0;
   const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const doctorOptions = dashboardData.doctors.map(item => `<option value="${esc(item.id)}" ${item.id === doctor.id ? 'selected' : ''}>${esc(item.name)} · ${esc(item.specialty || 'Specialty not set')}</option>`).join('');
-  return `<section class="panel schedule-panel"><div class="panel-top"><div><div class="icon-label">DOCTOR TIMETABLE</div><h2>${esc(doctor.name)} · ${esc(doctor.specialty || 'Specialty not set')}</h2><div class="panel-note" style="margin-top:5px">30-minute appointments · ${esc(schedule.startTime)}–${esc(schedule.endTime)}</div></div><div class="schedule-controls"><label class="schedule-date-label">Doctor<select id="timetable-doctor">${doctorOptions}</select></label><label class="schedule-date-label">Schedule date<input id="schedule-date" type="date" value="${scheduleDate}"></label></div></div><div class="schedule-hours-editor"><div><strong>Weekly availability for ${esc(doctor.name)}</strong><span>Changes are saved per doctor.</span></div><div class="schedule-day-list">${weekdays.map((day, index) => `<label><input type="checkbox" data-workday="${index}" ${workingDays.includes(index) ? 'checked' : ''}>${day}</label>`).join('')}<label class="hours-input">Opens<input type="time" id="schedule-start" value="${esc(schedule.startTime)}" step="1800"></label><label class="hours-input">Closes<input type="time" id="schedule-end" value="${esc(schedule.endTime)}" step="1800"></label><button type="button" class="secondary" id="save-schedule">Save timetable</button></div></div><div class="schedule-summary"><span><i class="key-dot busy-dot"></i>${occupied} booked</span><span><i class="key-dot available-dot"></i>${available} open</span></div><div class="schedule-grid">${slots}</div></section>`;
+  return `<section class="panel schedule-panel"><div class="panel-top"><div><div class="icon-label">DOCTOR TIMETABLE</div><h2>${esc(doctor.name)} · ${esc(doctor.specialty || 'Specialty not set')}</h2><div class="panel-note" style="margin-top:5px">30-minute appointments · ${esc(schedule.startTime)}–${esc(schedule.endTime)}</div></div><div class="schedule-controls"><label class="schedule-date-label">Doctor<select id="timetable-doctor">${doctorOptions}</select></label><label class="schedule-date-label">Schedule date<input id="schedule-date" type="date" value="${scheduleDate}"></label></div></div><div class="schedule-hours-editor"><div><strong>Weekly availability for ${esc(doctor.name)}</strong><span>Changes are saved per doctor.</span></div><div class="schedule-day-list">${weekdays.map((day, index) => `<label><input type="checkbox" data-workday="${index}" ${workingDays.includes(index) ? 'checked' : ''}>${day}</label>`).join('')}<label class="hours-input">Opens<input type="time" id="schedule-start" value="${esc(schedule.startTime)}" step="1800"></label><label class="hours-input">Closes<input type="time" id="schedule-end" value="${esc(schedule.endTime)}" step="1800"></label><button type="button" class="secondary" id="save-schedule">Save timetable</button></div></div><div class="schedule-summary"><span><i class="key-dot busy-dot"></i>${occupied} booked</span>${priorityCount ? `<span><i class="key-dot priority-dot"></i>${priorityCount} in arrival queue</span>` : ''}<span><i class="key-dot available-dot"></i>${available} open</span></div><div class="schedule-grid">${slots}</div></section>`;
 }
 function receptionistRequestsMarkup(appts) {
   const requests = appts.filter(appointment => appointment.status === 'requested').sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt));
@@ -341,11 +346,9 @@ function walkInEstimateMap(doctorId, dateKey) {
       if (!booked) openSlots.push(slot);
     }
   }
-  const waiting = activeQueue.filter(item => item.status === 'waiting');
-  waiting.forEach((item, index) => {
-    const estimate = openSlots[index];
-    estimates.set(item.id, estimate ? new Intl.DateTimeFormat(i18n.locale, { weekday: 'short', hour: 'numeric', minute: '2-digit' }).format(estimate) : 'No open slot in the next 14 days');
-  });
+  for (const item of doctorPriorityAssignments(doctorId).values()) {
+    if (item.kind === 'walk-in' && item.slot) estimates.set(item.id, new Intl.DateTimeFormat(i18n.locale, { weekday: 'short', hour: 'numeric', minute: '2-digit' }).format(item.slot));
+  }
   return { doctor, schedule, activeQueue, estimates, openCount: openSlots.length };
 }
 function receptionistWalkInQueueMarkup() {
@@ -355,7 +358,7 @@ function receptionistWalkInQueueMarkup() {
   if (!doctor) return '';
   const rows = activeQueue.length ? activeQueue.map(item => `<article class="walk-in-row"><div class="walk-in-number">#${item.queueNumber}</div><div class="walk-in-person"><strong>${esc(item.patientName)}</strong><span>${item.status === 'in_service' ? 'With doctor' : `Estimated: ${esc(estimates.get(item.id) || 'Checking…')}`}</span></div><div class="walk-in-actions">${item.status === 'waiting' ? `<button class="secondary" data-queue-action="in_service" data-queue-id="${esc(item.id)}">Start visit</button><button class="quiet" data-queue-action="cancelled" data-queue-id="${esc(item.id)}">Remove</button>` : `<button class="secondary" data-queue-action="completed" data-queue-id="${esc(item.id)}">Complete</button>`}</div></article>`).join('') : `<div class="empty-state"><strong>No walk-ins waiting</strong>Add a patient to see their queue number and the next open time for ${esc(doctor.name)}.</div>`;
   const waitingCount = activeQueue.filter(item => item.status === 'waiting').length;
-  return `<section class="panel walk-in-panel"><div class="panel-top"><div><div class="icon-label">WALK-IN QUEUE</div><h2>${esc(doctor.name)} · ${esc(doctor.specialty || 'Specialty not set')}</h2><p class="panel-note">${waitingCount} waiting · ${openCount} open timetable slots on or after this date</p></div><span class="panel-note">${esc(dateKey)}</span></div><form id="walk-in-form" class="walk-in-form"><div class="field"><label for="walk-in-name">Patient name</label><input id="walk-in-name" name="patientName" maxlength="100" minlength="2" placeholder="Enter walk-in patient’s name" required></div><button class="primary" type="submit">Add to queue</button></form><div class="walk-in-list">${rows}</div><p class="field-hint">Wait estimates use this doctor’s timetable and skip already booked appointments. Each queue turn uses one 30-minute open slot.</p></section>`;
+  return `<section class="panel walk-in-panel"><div class="panel-top"><div><div class="icon-label">WALK-IN QUEUE</div><h2>${esc(doctor.name)} · ${esc(doctor.specialty || 'Specialty not set')}</h2><p class="panel-note">${waitingCount} waiting · ${openCount} open timetable slots on or after this date</p></div><span class="panel-note">${esc(dateKey)}</span></div><form id="walk-in-form" class="walk-in-form"><div class="field"><label for="walk-in-name">Patient name</label><input id="walk-in-name" name="patientName" maxlength="100" minlength="2" placeholder="Enter walk-in patient’s name" required></div><button class="primary" type="submit">Add to queue</button></form><div class="walk-in-list">${rows}</div><p class="field-hint">Online requests and walk-ins are assigned in arrival order. Estimates use this doctor’s open 30-minute slots.</p></section>`;
 }
 function renderDashboard() {
   currentView = 'dashboard';
@@ -486,39 +489,65 @@ async function fetchBookingClinicDoctors(clinicId, doctorSelect) {
     }
   }
 }
-function findOpenTimeSuggestions(appointment, preferredValue) {
-  const preferred = new Date(preferredValue);
-  if (!Number.isFinite(preferred.getTime())) return [];
-  const firstDay = new Date(preferred); firstDay.setHours(0, 0, 0, 0);
-  const now = new Date();
-  const candidates = [];
-  const schedule = dashboardData.schedules?.[appointment.doctorId] || { days: [1, 2, 3, 4, 5], startTime: '09:00', endTime: '17:00' };
-  const start = timeToMinutes(schedule.startTime);
-  const slotCount = Math.max(0, (timeToMinutes(schedule.endTime) - start) / 30);
-  for (let dayOffset = 0; dayOffset < 14; dayOffset++) {
-    const day = new Date(firstDay); day.setDate(day.getDate() + dayOffset);
-    if (!(schedule.days || []).includes(day.getDay())) continue;
-    for (let slotIndex = 0; slotIndex < slotCount; slotIndex++) {
-      const slot = new Date(day); slot.setHours(0, start + slotIndex * 30, 0, 0);
-      if (slot <= now) continue;
-      if (appointment.scheduledAt && Math.abs(slot.getTime() - new Date(appointment.scheduledAt).getTime()) < 30 * 60 * 1000) continue;
-      const occupied = dashboardData.appointments.some(item => item.id !== appointment.id && item.doctorId === appointment.doctorId && item.scheduledAt && Math.abs(new Date(item.scheduledAt).getTime() - slot.getTime()) < 30 * 60 * 1000);
-      if (!occupied) candidates.push(slot);
+function doctorPriorityQueue(doctorId) {
+  const appointments = dashboardData.appointments
+    .filter(item => item.doctorId === doctorId && item.status === 'requested' && item.createdAt && item.preferredTime)
+    .map(item => ({ kind: 'appointment', id: item.id, createdAt: item.createdAt, desired: item.preferredTime }));
+  const walkIns = (dashboardData.walkInQueue || [])
+    .filter(item => item.doctorId === doctorId && item.status === 'waiting' && item.createdAt && item.queueDate >= localDayKey(new Date()))
+    .map(item => ({ kind: 'walk-in', id: item.id, createdAt: item.createdAt, desired: `${item.queueDate}T00:00:00` }));
+  return [...appointments, ...walkIns].sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt) || String(a.id).localeCompare(String(b.id)));
+}
+function doctorPriorityAssignments(doctorId) {
+  if (priorityAssignmentCache.has(doctorId)) return priorityAssignmentCache.get(doctorId);
+  const schedule = dashboardData.schedules?.[doctorId] || { days: [1, 2, 3, 4, 5], startTime: '09:00', endTime: '17:00' };
+  const booked = dashboardData.appointments.filter(item => item.doctorId === doctorId && item.scheduledAt && ['confirmed', 'rescheduled'].includes(item.status)).map(item => new Date(item.scheduledAt).getTime());
+  const reserved = [...booked];
+  const assignments = new Map();
+  for (const item of doctorPriorityQueue(doctorId)) {
+    const slot = nextPrioritySlot(item.desired, schedule, reserved);
+    if (!slot) continue;
+    reserved.push(slot.getTime());
+    assignments.set(item.id, { ...item, slot });
+  }
+  priorityAssignmentCache.set(doctorId, assignments);
+  return assignments;
+}
+function nextPrioritySlot(value, schedule, reserved) {
+  const startDate = new Date(value);
+  if (!Number.isFinite(startDate.getTime())) return null;
+  const startDay = new Date(startDate); startDay.setHours(0, 0, 0, 0);
+  const open = timeToMinutes(schedule.startTime);
+  const close = timeToMinutes(schedule.endTime);
+  const requested = startDate.getHours() * 60 + startDate.getMinutes();
+  for (let dayOffset = 0; dayOffset < 180; dayOffset += 1) {
+    const day = new Date(startDay); day.setDate(day.getDate() + dayOffset);
+    if (!(schedule.days || [1, 2, 3, 4, 5]).includes(day.getDay())) continue;
+    const first = dayOffset === 0 ? open + Math.ceil(Math.max(0, requested - open) / 30) * 30 : open;
+    for (let minutes = first; minutes + 30 <= close; minutes += 30) {
+      const slot = new Date(day); slot.setHours(0, minutes, 0, 0);
+      if (slot <= new Date()) continue;
+      if (reserved.some(time => Math.abs(time - slot.getTime()) < 30 * 60 * 1000)) continue;
+      return slot;
     }
   }
-  return candidates.sort((a, b) => Math.abs(a - preferred) - Math.abs(b - preferred) || a - b).slice(0, 3);
+  return null;
+}
+function findOpenTimeSuggestions(appointment) {
+  const target = doctorPriorityAssignments(appointment.doctorId).get(appointment.id);
+  const next = target?.slot;
+  return next ? [next] : [];
 }
 function openBooking(id) {
   const appointment = dashboardData.appointments.find(a => a.id === id); if (!appointment) return;
   const isReschedule = Boolean(appointment.scheduledAt);
   const isFollowUp = Boolean(appointment.followUpOf);
   const minimum = nextHalfHourLocal();
-  const value = isReschedule ? localDateTimeValue(new Date(appointment.scheduledAt)) : appointment.preferredTime || `${scheduleDate}T09:00`;
-  const preferredValue = appointment.scheduledAt || appointment.preferredTime;
-  const suggestions = findOpenTimeSuggestions(appointment, preferredValue);
+  const suggestions = findOpenTimeSuggestions(appointment);
+  const value = isReschedule ? localDateTimeValue(new Date(appointment.scheduledAt)) : (suggestions[0] ? localDateTimeValue(suggestions[0]) : appointment.preferredTime || `${scheduleDate}T09:00`);
   const schedule = dashboardData.schedules?.[appointment.doctorId] || { startTime: '09:00', endTime: '17:00' };
-  const suggestionsMarkup = suggestions.length ? `<div class="slot-suggestions"><div><strong>Closest open times</strong><span>Matched to ${esc(fmtDate(preferredValue))}</span></div><div class="slot-suggestion-list">${suggestions.map(time => `<button type="button" class="secondary slot-suggestion" data-suggest-time="${localDateTimeValue(time)}">${esc(fmtDate(time.toISOString()))}</button>`).join('')}</div></div>` : `<div class="slot-suggestions empty-suggestions">No open times found in the next 14 days for this doctor. Check their timetable or choose another date.</div>`;
-  app.insertAdjacentHTML('beforeend', `<div class="modal-backdrop" id="modal"><section class="modal-card"><div class="panel-top"><h2>${isReschedule ? 'Change appointment time' : isFollowUp ? 'Confirm revisit' : 'Confirm appointment'}</h2><button class="quiet" id="close-modal" aria-label="Close">✕</button></div><p class="helper"><strong>${esc(appointment.patientName)}</strong> · ${esc(appointment.doctorName)} · ${esc(doctorSpecialty(appointment.doctorId, appointment.specialty))}</p><p class="helper">Choose an open 30-minute slot between ${esc(schedule.startTime)} and ${esc(schedule.endTime)}.</p>${suggestionsMarkup}<form id="booking-form"><div class="field"><label for="scheduledAt">${isReschedule ? 'New appointment time' : isFollowUp ? 'Revisit appointment time' : 'Appointment time'}</label><input id="scheduledAt" name="scheduledAt" type="datetime-local" step="1800" min="${minimum}" value="${value}" required></div><button class="primary wide">${isReschedule ? 'Confirm new time' : isFollowUp ? 'Confirm revisit' : 'Confirm booking'}</button></form></section></div>`);
+  const suggestionsMarkup = suggestions.length ? `<div class="slot-suggestions"><div><strong>Next slot by arrival order</strong><span>Earlier requests and walk-ins keep their place in line</span></div><div class="slot-suggestion-list"><button type="button" class="secondary slot-suggestion" data-suggest-time="${localDateTimeValue(suggestions[0])}">${esc(fmtDate(suggestions[0].toISOString()))}</button></div></div>` : `<div class="slot-suggestions empty-suggestions">No open times found in the next 180 days for this doctor. Check their timetable or choose another date.</div>`;
+  app.insertAdjacentHTML('beforeend', `<div class="modal-backdrop" id="modal"><section class="modal-card"><div class="panel-top"><h2>${isReschedule ? 'Change appointment time' : isFollowUp ? 'Confirm revisit' : 'Confirm appointment'}</h2><button class="quiet" id="close-modal" aria-label="Close">✕</button></div><p class="helper"><strong>${esc(appointment.patientName)}</strong> · ${esc(appointment.doctorName)} · ${esc(doctorSpecialty(appointment.doctorId, appointment.specialty))}</p><p class="helper">The next open 30-minute slot is assigned in arrival order, including walk-ins.</p>${suggestionsMarkup}<form id="booking-form"><div class="field"><label for="scheduledAt">${isReschedule ? 'New appointment time' : isFollowUp ? 'Revisit appointment time' : 'Appointment time'}</label><input id="scheduledAt" name="scheduledAt" type="datetime-local" step="1800" min="${minimum}" value="${value}" required></div><button class="primary wide">${isReschedule ? 'Confirm new time' : isFollowUp ? 'Confirm revisit' : 'Confirm booking'}</button></form></section></div>`);
   document.querySelector('#close-modal').addEventListener('click', () => document.querySelector('#modal').remove());
   document.querySelectorAll('[data-suggest-time]').forEach(button => button.addEventListener('click', () => { document.querySelector('#scheduledAt').value = button.dataset.suggestTime; }));
   document.querySelector('#modal').addEventListener('click', event => { if (event.target.id === 'modal') event.target.remove(); });
@@ -650,7 +679,7 @@ function openDelay(id) {
     } catch (error) { toast(error.message); }
   });
 }
-async function loadDashboard() { dashboardData = await api('/api/dashboard'); renderDashboard(); }
+async function loadDashboard() { dashboardData = await api('/api/dashboard'); priorityAssignmentCache.clear(); renderDashboard(); }
 async function refreshStaffDashboard() {
   if (!currentUser || !['receptionist', 'doctor'].includes(currentUser.role) || currentView !== 'dashboard' || document.hidden) return;
   if (document.querySelector('.modal-backdrop') || document.querySelector('#notification-popover:not([hidden])')) return;
@@ -659,6 +688,7 @@ async function refreshStaffDashboard() {
     const latest = await api('/api/dashboard');
     if (JSON.stringify([latest.appointments || [], latest.walkInQueue || []]) !== JSON.stringify([dashboardData.appointments || [], dashboardData.walkInQueue || []])) {
       dashboardData = latest;
+      priorityAssignmentCache.clear();
       renderDashboard();
     }
   } catch {}

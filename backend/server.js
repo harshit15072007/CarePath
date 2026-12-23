@@ -149,6 +149,10 @@ function validatePatientPreferredTime(value, schedule) {
   if (!schedule.days.includes(date.getDay())) return 'This doctor is not available on that day. Choose another preferred date.';
   return null;
 }
+function localDayKey(value) {
+  const date = new Date(value);
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+}
 async function validateScheduleSlot(value, appointmentId, doctorId, schedules) {
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return 'Choose a valid appointment time.';
@@ -162,6 +166,50 @@ async function validateScheduleSlot(value, appointmentId, doctorId, schedules) {
   }).select('scheduledAt').lean();
   if (overlapping.some(item => Math.abs(new Date(item.scheduledAt).getTime() - date.getTime()) < 30 * 60 * 1000)) return 'That slot is already booked. Choose an open time from the doctor timetable.';
   return null;
+}
+function nextOpenSlotFrom(value, schedule, reserved) {
+  const start = new Date(value);
+  if (!Number.isFinite(start.getTime())) return null;
+  start.setHours(0, 0, 0, 0);
+  const openMinutes = timeMinutes(schedule.startTime);
+  const closeMinutes = timeMinutes(schedule.endTime);
+  const requestedDate = new Date(value);
+  const requestedMinutes = requestedDate.getHours() * 60 + requestedDate.getMinutes();
+  for (let dayOffset = 0; dayOffset < 180; dayOffset += 1) {
+    const day = new Date(start);
+    day.setDate(day.getDate() + dayOffset);
+    if (!schedule.days.includes(day.getDay())) continue;
+    const firstMinutes = dayOffset === 0 ? openMinutes + Math.ceil(Math.max(0, requestedMinutes - openMinutes) / 30) * 30 : openMinutes;
+    for (let minutes = firstMinutes; minutes + 30 <= closeMinutes; minutes += 30) {
+      const slot = new Date(day);
+      slot.setHours(Math.floor(minutes / 60), minutes % 60, 0, 0);
+      if (slot <= new Date()) continue;
+      if (reserved.some(value => Math.abs(value - slot.getTime()) < 30 * 60 * 1000)) continue;
+      return slot;
+    }
+  }
+  return null;
+}
+async function getFirstComeSlot(appointment, schedule, desiredStart) {
+  const createdAt = new Date(appointment.createdAt || 0).getTime();
+  const [booked, pending, walkIns] = await Promise.all([
+    Appointment.find({ clinicId: appointment.clinicId, doctorId: appointment.doctorId, _id: { $ne: appointment._id }, scheduledAt: { $exists: true, $nin: ['', null] }, status: { $in: ['confirmed', 'rescheduled'] } }).select('scheduledAt').lean(),
+    Appointment.find({ clinicId: appointment.clinicId, doctorId: appointment.doctorId, _id: { $ne: appointment._id }, status: 'requested', createdAt: { $lte: appointment.createdAt } }).select('preferredTime createdAt').lean(),
+    WalkInQueue.find({ clinicId: appointment.clinicId, doctorId: appointment.doctorId, status: 'waiting', queueDate: { $gte: localDayKey(new Date()) }, createdAt: { $lte: appointment.createdAt } }).select('queueDate createdAt').lean()
+  ]);
+  const earlierQueue = [
+    ...pending.map(item => ({ id: item._id, createdAt: item.createdAt, desired: item.preferredTime })),
+    ...walkIns.map(item => ({ id: item._id, createdAt: item.createdAt, desired: `${item.queueDate}T00:00:00` }))
+  ].filter(item => {
+    const itemCreatedAt = new Date(item.createdAt).getTime();
+    return item.desired && (itemCreatedAt < createdAt || (itemCreatedAt === createdAt && String(item.id) < String(appointment._id)));
+  }).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt) || String(a.id).localeCompare(String(b.id)));
+  const reserved = booked.map(item => new Date(item.scheduledAt).getTime()).filter(Number.isFinite);
+  for (const item of earlierQueue) {
+    const slot = nextOpenSlotFrom(item.desired, schedule, reserved);
+    if (slot) reserved.push(slot.getTime());
+  }
+  return nextOpenSlotFrom(desiredStart, schedule, reserved);
 }
 async function addNotice(userId, message, appointmentId) {
   await Notification.create({ _id: crypto.randomUUID(), userId, message, appointmentId, createdAt: new Date().toISOString(), read: false });
@@ -774,8 +822,12 @@ app.post('/api/appointments/:id/patient-reschedule', async (req, res, next) => {
     const previousTime = appointment.scheduledAt;
     if (new Date(scheduledAt).getTime() === new Date(previousTime).getTime()) return send(res, 400, { error: 'Choose a different appointment time.' });
     const scheduleDoc = await DoctorSchedule.findById(appointment.doctorId).lean();
-    const slotError = await validateScheduleSlot(scheduledAt, appointment._id, appointment.doctorId, new Map(scheduleDoc ? [[appointment.doctorId, scheduleDoc]] : []));
+    const schedules = new Map(scheduleDoc ? [[appointment.doctorId, scheduleDoc]] : []);
+    const slotError = await validateScheduleSlot(scheduledAt, appointment._id, appointment.doctorId, schedules);
     if (slotError) return send(res, 409, { error: slotError });
+    const expectedSlot = await getFirstComeSlot(appointment, doctorSchedule(appointment.doctorId, schedules), scheduledAt);
+    if (!expectedSlot) return send(res, 409, { error: 'No open timetable slot is available in the next 180 days.' });
+    if (Math.abs(expectedSlot.getTime() - new Date(scheduledAt).getTime()) >= 60 * 1000) return send(res, 409, { error: `To keep appointments in arrival order, choose the next open slot: ${appointmentDateLabel(expectedSlot)}.` });
     appointment.scheduledAt = new Date(scheduledAt).toISOString();
     appointment.status = 'rescheduled';
     appointment.visitStatus = 'waiting';
@@ -867,6 +919,9 @@ async function saveAppointmentBooking(req, res, next, isReschedule) {
     const schedules = new Map(scheduleDoc ? [[appointment.doctorId, scheduleDoc]] : []);
     const slotError = await validateScheduleSlot(req.body.scheduledAt, appointment._id, appointment.doctorId, schedules);
     if (slotError) return send(res, 409, { error: slotError });
+    const expectedSlot = await getFirstComeSlot(appointment, doctorSchedule(appointment.doctorId, schedules), isReschedule ? req.body.scheduledAt : appointment.preferredTime);
+    if (!expectedSlot) return send(res, 409, { error: 'No open timetable slot is available in the next 180 days.' });
+    if (Math.abs(expectedSlot.getTime() - new Date(req.body.scheduledAt).getTime()) >= 60 * 1000) return send(res, 409, { error: `To keep appointments in arrival order, assign this request the next open slot: ${appointmentDateLabel(expectedSlot)}.` });
     appointment.scheduledAt = new Date(req.body.scheduledAt).toISOString();
     appointment.status = isReschedule ? 'rescheduled' : 'confirmed';
     appointment.visitStatus = isReschedule ? 'waiting' : (appointment.visitStatus || 'waiting');
