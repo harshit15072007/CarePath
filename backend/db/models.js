@@ -53,6 +53,7 @@ const walkInQueueSchema = new Schema({
   patientName: { type: String, required: true },
   queueDate: { type: String, required: true, index: true },
   queueNumber: { type: Number, required: true },
+  scheduledAt: String,
   status: { type: String, enum: ['waiting', 'in_service', 'completed', 'cancelled'], default: 'waiting', index: true },
   createdAt: { type: String, required: true },
   startedAt: String,

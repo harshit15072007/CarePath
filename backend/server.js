@@ -195,17 +195,18 @@ async function getFirstComeSlot(appointment, schedule, desiredStart) {
   const [booked, pending, walkIns] = await Promise.all([
     Appointment.find({ clinicId: appointment.clinicId, doctorId: appointment.doctorId, _id: { $ne: appointment._id }, scheduledAt: { $exists: true, $nin: ['', null] }, status: { $in: ['confirmed', 'rescheduled'] } }).select('scheduledAt').lean(),
     Appointment.find({ clinicId: appointment.clinicId, doctorId: appointment.doctorId, _id: { $ne: appointment._id }, status: 'requested', createdAt: { $lte: appointment.createdAt } }).select('preferredTime createdAt').lean(),
-    WalkInQueue.find({ clinicId: appointment.clinicId, doctorId: appointment.doctorId, status: 'waiting', queueDate: { $gte: localDayKey(new Date()) }, createdAt: { $lte: appointment.createdAt } }).select('queueDate createdAt').lean()
+    WalkInQueue.find({ clinicId: appointment.clinicId, doctorId: appointment.doctorId, status: { $in: ['waiting', 'in_service'] }, queueDate: { $gte: localDayKey(new Date()) }, createdAt: { $lte: appointment.createdAt } }).select('queueDate createdAt scheduledAt').lean()
   ]);
   const earlierQueue = [
     ...pending.map(item => ({ id: item._id, createdAt: item.createdAt, desired: item.preferredTime })),
-    ...walkIns.map(item => ({ id: item._id, createdAt: item.createdAt, desired: `${item.queueDate}T00:00:00` }))
+    ...walkIns.map(item => ({ id: item._id, createdAt: item.createdAt, desired: `${item.queueDate}T00:00:00`, fixedSlot: item.scheduledAt }))
   ].filter(item => {
     const itemCreatedAt = new Date(item.createdAt).getTime();
     return item.desired && (itemCreatedAt < createdAt || (itemCreatedAt === createdAt && String(item.id) < String(appointment._id)));
   }).sort((a, b) => new Date(a.createdAt) - new Date(b.createdAt) || String(a.id).localeCompare(String(b.id)));
   const reserved = booked.map(item => new Date(item.scheduledAt).getTime()).filter(Number.isFinite);
   for (const item of earlierQueue) {
+    if (item.fixedSlot && Number.isFinite(new Date(item.fixedSlot).getTime())) { reserved.push(new Date(item.fixedSlot).getTime()); continue; }
     const slot = nextOpenSlotFrom(item.desired, schedule, reserved);
     if (slot) reserved.push(slot.getTime());
   }
@@ -773,6 +774,13 @@ app.post('/api/walk-in-queue/:id/status', async (req, res, next) => {
     const nextStatus = String(req.body.status || '');
     const allowed = entry.status === 'waiting' ? ['in_service', 'cancelled'] : entry.status === 'in_service' ? ['completed', 'waiting', 'cancelled'] : [];
     if (!allowed.includes(nextStatus)) return send(res, 409, { error: 'This queue entry can no longer be updated.' });
+    if (nextStatus === 'in_service' && !entry.scheduledAt) {
+      const scheduleDoc = await DoctorSchedule.findById(entry.doctorId).lean();
+      const schedule = doctorSchedule(entry.doctorId, new Map(scheduleDoc ? [[entry.doctorId, scheduleDoc]] : []));
+      const firstComeSlot = await getFirstComeSlot({ _id: entry._id, clinicId: entry.clinicId, doctorId: entry.doctorId, createdAt: entry.createdAt }, schedule, `${entry.queueDate}T00:00:00`);
+      if (!firstComeSlot) return send(res, 409, { error: 'No open timetable slot is available in the next 180 days.' });
+      entry.scheduledAt = firstComeSlot.toISOString();
+    }
     entry.status = nextStatus;
     if (nextStatus === 'in_service') entry.startedAt = new Date().toISOString();
     if (nextStatus === 'completed') entry.completedAt = new Date().toISOString();
